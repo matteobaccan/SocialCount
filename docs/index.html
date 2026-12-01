@@ -9,7 +9,7 @@
 
   <!-- Open Graph -->
   <meta property="og:title" content="SocialCount - Real-Time YouTube Channel Statistics Widget">
-  <meta property="og:description" content="Modern, transparent, always-on-top desktop widget in Rust for tracking YouTube subscribers and views in real time.">
+  <meta property="og:description" content="Modern, transparent, always-on-top desktop widget in Rust for tracking YouTube channel subscribers, views, videos, likes, and comments in real time.">
   <meta property="og:image" content="assets/socialcount-banner.png">
   <meta property="og:url" content="https://matteobaccan.github.io/SocialCount/">
   <meta property="og:type" content="website">
@@ -484,12 +484,12 @@
     <section class="hero">
       <div class="badge-pill">
         <span class="badge-dot"></span>
-        <span>SocialCount v1.3.0 is Live</span>
+        <span>SocialCount v1.6.0 is Live</span>
       </div>
 
       <h1>Real-Time YouTube Statistics<br>Floating on Your Desktop</h1>
       <p>
-        A modern, transparent, always-on-top widget developed in Rust. Monitor subscriber counts and view numbers live with zero distraction and instant readability.
+        A modern, transparent, always-on-top widget developed in Rust. Monitor subscriber, view, video, like, and comment counts live with zero distraction and instant readability.
       </p>
 
       <div class="cta-group">
@@ -512,8 +512,8 @@
     <!-- Screenshots Showcase -->
     <section id="screenshots">
       <div class="section-title">
-        <h2>Dual Interface Modes</h2>
-        <p>Switch instantly between detailed glassmorphism and minimalist ultra-compact views.</p>
+        <h2>Three Interface Modes</h2>
+        <p>Switch instantly between Full Glassmorphism, auto-sized Ultra-Compact, and Minimal Title-Only views.</p>
       </div>
 
       <div class="showcase-grid">
@@ -524,7 +524,7 @@
         </div>
         <div class="showcase-card">
           <h3>Ultra-Compact Mode (Compact Button)</h3>
-          <span>Minimalist footprint: central circular avatar flanked by solid stat pills</span>
+          <span>Auto-sized compact widget with circular avatar and all visible counter pills</span>
           <img src="assets/screenshot-compact.png" alt="SocialCount Compact View">
         </div>
       </div>
@@ -559,7 +559,7 @@
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
           </div>
           <h4>Solid Stat Counter Pills</h4>
-          <p>Zero emojis. Crisp vector user silhouettes and eye icons with catchlight highlights. Always 100% opaque for maximum legibility at any transparency.</p>
+          <p>Zero emojis. Five configurable counters (Subscribers, Views, Videos, Likes, Comments) with crisp vector icons (user, eye, camera, heart, speech bubble), a full-width comments pill when all counters are shown, and 100% opaque legibility.</p>
         </div>
 
         <div class="feature-box">
@@ -599,7 +599,7 @@
             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
           </div>
           <h4>Real-Time Change Detection</h4>
-          <p>Automatically pulses a distinct red border around subscriber or view count pills whenever numbers change between polling intervals.</p>
+          <p>Highlights updated counters with pulsing markers and shows per-video <code>+N</code> deltas in the details table. Double-click any counter to acknowledge changes and clear its markers.</p>
         </div>
 
         <div class="feature-box">
@@ -608,6 +608,30 @@
           </div>
           <h4>1-Minute Smart Retry</h4>
           <p>If network hiccup or temporary rate limiting causes an unavailable stat (N/A / N/D), SocialCount retries automatically in 60s instead of waiting the full 5m cycle.</p>
+        </div>
+
+        <div class="feature-box">
+          <div class="feature-icon" style="color: #06b6d4;">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          </div>
+          <h4>Channel Details & CSV Export</h4>
+          <p>Inspect recent videos and Shorts with individual views, likes, comments, and <code>+N</code> deltas, jump straight to YouTube Studio Comments Inbox, or export channel metrics to CSV in one click.</p>
+        </div>
+
+        <div class="feature-box">
+          <div class="feature-icon" style="color: #8b5cf6;">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
+          </div>
+          <h4>YouTube Data API v3 & SQLite Cache</h4>
+          <p>Optional API key via <code>YOUTUBE_API_KEY</code>, <code>secrets.toml</code>, or <code>channels.toml</code> with embedded SQLite tiered caching (<code>socialcount.db</code>) and automatic public HTML scraping fallback.</p>
+        </div>
+
+        <div class="feature-box">
+          <div class="feature-icon" style="color: #eab308;">
+            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          </div>
+          <h4>Update Notice</h4>
+          <p>Checks GitHub Releases on launch and displays a clickable download link in the footer when a newer version is available (set <code>check_updates = false</code> to disable).</p>
         </div>
       </div>
     </section>
@@ -711,13 +735,18 @@
             </tr>
             <tr>
               <td><strong>Open Channel</strong></td>
-              <td><kbd>Left Click</kbd> on avatar or title</td>
+              <td><kbd>Left Click</kbd> on channel title (or avatar in compact view)</td>
               <td>Opens the YouTube channel directly in your default web browser</td>
+            </tr>
+            <tr>
+              <td><strong>Channel Details</strong></td>
+              <td><kbd>Left Click</kbd> on avatar or <kbd>Details</kbd> (normal view)</td>
+              <td>Opens the channel details modal with recent videos, per-video <code>+N</code> deltas, and one-click CSV export</td>
             </tr>
             <tr>
               <td><strong>Inspect Comments</strong></td>
               <td><kbd>Hover / Left Click</kbd> on Comments</td>
-              <td>Hover to preview latest comment author and text; click to open the video on YouTube</td>
+              <td>Hover to preview latest comment author and text; click to open the YouTube Studio Comments Inbox filtered to unanswered comments</td>
             </tr>
             <tr>
               <td><strong>Close Widget</strong></td>

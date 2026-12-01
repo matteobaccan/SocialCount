@@ -7,7 +7,7 @@ Welcome! This document provides complete context, architectural guidelines, code
 ## 1. Project Overview & Ownership
 
 - **Project**: SocialCount
-- **Description**: Real-time desktop YouTube channel subscriber and view count tracker with transparency, always-on-top, delta tracking, and compact widget modes.
+- **Description**: Real-time desktop YouTube channel statistics tracker (subscribers, views, videos, likes, and comments) with SQLite caching, optional YouTube Data API v3 with scraping fallback, transparency, always-on-top, delta tracking, and normal/compact/minimal widget modes.
 - **Author**: Matteo Baccan
 - **Repository**: [https://github.com/matteobaccan/SocialCount](https://github.com/matteobaccan/SocialCount)
 - **Documentation / Website**: [https://matteobaccan.github.io/SocialCount/](https://matteobaccan.github.io/SocialCount/)
@@ -32,9 +32,11 @@ Every Rust source file (`src/**/*.rs`, `examples/**/*.rs`) **MUST** start with t
 ## 2. Technology Stack & Architecture
 
 - **Language**: Rust (2021 edition)
-- **GUI Framework**: `eframe` / `egui` (native desktop windowing and immediate-mode GUI)
-- **HTTP Client**: `reqwest` (with `blocking` feature and system native-tls)
-- **Data Serialization**: `serde`, `toml`
+- **GUI Framework**: `eframe` / `egui` (native desktop windowing and immediate-mode GUI) and `egui_extras` (image loaders)
+- **HTTP Client**: `reqwest` (with `blocking` and `rustls-tls` features)
+- **Database**: `rusqlite` (bundled SQLite for channel and video caching)
+- **Data Serialization**: `serde`, `serde_json`, `toml`
+- **System & Build**: `open` (opening URLs and exported files), `winres` (Windows executable icon embedding)
 - **Asset Rendering**: `ab_glyph`, `image`
 
 ### Directory Layout
@@ -55,13 +57,17 @@ Every Rust source file (`src/**/*.rs`, `examples/**/*.rs`) **MUST** start with t
 ├── examples/
 │   └── generate_assets.rs    # Standalone generator to render official logos, banners, screenshots
 ├── src/
-│   ├── main.rs               # Application entry point, CLI arguments parser (--compact, --channels)
-│   ├── app.rs                # Main egui application: UI rendering, window states, delta indicators
-│   ├── channels.rs           # Channel configuration parser (channels.toml) and data structures
-│   ├── icons.rs              # Pure vector icon renderers (moon icon, gear icon, badge markers)
-│   └── youtube.rs            # YouTube public page scraper and stats parser with retry logic
-├── channels.toml             # Default channel list template for the application
+│   ├── main.rs               # Application entry point and viewport configuration
+│   ├── app.rs                # Main egui application: UI rendering, normal/compact/minimal states, details & CSV export, delta indicators
+│   ├── config.rs             # Configuration parser (channels.toml, secrets.toml) and API key resolution
+│   ├── db.rs                 # Embedded SQLite cache for channels and videos
+│   ├── icons.rs              # Pure vector icon renderers (YouTube badge, metrics, moon, gear, window controls)
+│   ├── update.rs             # GitHub Releases update checker
+│   └── youtube.rs            # YouTube Data API v3 client, public HTML scraper fallback, and retry logic
+├── build.rs                  # Windows build script to embed icon resources
+├── channels.toml             # Default channel list and settings template for the application
 ├── Cargo.toml                # Package metadata, dependencies, and edition settings
+├── renovate.json             # Renovate dependency update configuration
 └── .imgbotconfig             # Configuration excluding ImgBot ("schedule": "never", "ignoredFiles": ["*"])
 ```
 
@@ -70,13 +76,18 @@ Every Rust source file (`src/**/*.rs`, `examples/**/*.rs`) **MUST** start with t
 ## 3. Core Behavioral Specifications
 
 1. **Stat Delta Tracking**:
-   - The application records the initial subscriber and view counts read at launch time.
-   - Any variation occurring during the runtime is displayed with a badge/delta indicator (`+X` or `-X`) and a visual marker next to the statistic.
-2. **Error & Retry Handling**:
+   - The application tracks 5 configurable metrics: subscribers, views, videos, likes, and comments.
+   - It records baseline values read at launch time and displays runtime variations with a badge/delta indicator (`+X` or `-X`) and visual markers next to the statistic.
+   - In the Details view, per-video `+N` indicators highlight changes since launch; double-clicking a channel counter acknowledges changes and clears the indicators.
+2. **Data Fetching, Caching & Retry Handling**:
+   - Supports optional YouTube Data API v3 (API key resolved in priority order: `YOUTUBE_API_KEY` environment variable, `secrets.toml`, `channels.toml`) with embedded SQLite (`socialcount.db`) tiered caching and automatic public HTML scraping fallback.
    - If a channel statistics fetch fails or returns `N/D`, the scraper automatically retries fetching that channel after **1 minute** instead of waiting for the full standard refresh cycle.
 3. **Window Modes**:
-   - **Normal Mode**: Detailed multi-channel list with title bar, settings gear, and transparency slider.
-   - **Compact Widget Mode** (`--compact` or shortcut): Frameless, minimal overlay with always-on-top support and draggable surface.
+   - **Normal Mode**: Detailed multi-channel list with title bar, settings gear, compact toggle, transparency slider, and details modal with CSV export.
+   - **Compact Widget Mode** (toggle button or `compact_mode = true`): Frameless, auto-sized overlay with always-on-top support and draggable surface showing every channel and visible counter.
+   - **Minimal Title-Only Mode** (double-click title bar): Collapses to the title bar only, displaying the YouTube icon, application name, and a blinking speech bubble when new comments arrive.
+4. **Update Checking**:
+   - Checks GitHub Releases on launch via `src/update.rs` (can be disabled with `check_updates = false` in `channels.toml`) and displays a clickable download notice in the footer when a newer version is available.
 
 ---
 

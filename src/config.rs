@@ -151,8 +151,7 @@ impl Config {
         self.effective_api_key = env_key.or(secrets_key).or(config_key);
     }
 
-    pub fn save(&self) -> Result<(), std::io::Error> {
-        let path = Path::new(CONFIG_FILENAME);
+    pub fn to_toml_string(&self) -> String {
         let channels_formatted = self
             .channels
             .iter()
@@ -167,7 +166,7 @@ impl Config {
             _ => "# youtube_api_key = \"YOUR_YOUTUBE_DATA_API_KEY\"\n".to_string(),
         };
 
-        let content = format!(
+        format!(
             r#"# SocialCount configuration file
 # List of YouTube channels to monitor (handles with or without @)
 channels = [
@@ -185,6 +184,9 @@ card_opacity = {opacity}
 # Compact mode (true = compact widget, false = full view)
 compact_mode = {compact}
 
+# Check GitHub for a newer release (default: true)
+check_updates = {check_updates}
+
 # Window dimensions (width and height in logical pixels)
 window_width = {width:.1}
 window_height = {height:.1}
@@ -201,6 +203,7 @@ show_likes = {show_likes}
             refresh = self.refresh_interval_secs,
             opacity = self.card_opacity,
             compact = self.compact_mode,
+            check_updates = self.check_updates,
             width = self.window_width.max(200.0),
             height = self.window_height.max(50.0),
             show_subscribers = self.show_subscribers,
@@ -208,8 +211,11 @@ show_likes = {show_likes}
             show_videos = self.show_videos,
             show_comments = self.show_comments,
             show_likes = self.show_likes,
-        );
-        fs::write(path, content)
+        )
+    }
+
+    pub fn save(&self) -> Result<(), std::io::Error> {
+        fs::write(Path::new(CONFIG_FILENAME), self.to_toml_string())
     }
 
     pub fn load_or_create() -> Self {
@@ -266,5 +272,29 @@ show_likes = {show_likes}
                 default_cfg
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_check_updates_round_trip() {
+        let mut cfg = Config::default();
+        assert!(cfg.check_updates);
+
+        let serialized_true = cfg.to_toml_string();
+        assert!(serialized_true.contains("check_updates = true"));
+        let parsed_true: Config = toml::from_str(&serialized_true)
+            .expect("failed to parse config with check_updates=true");
+        assert!(parsed_true.check_updates);
+
+        cfg.check_updates = false;
+        let serialized_false = cfg.to_toml_string();
+        assert!(serialized_false.contains("check_updates = false"));
+        let parsed_false: Config = toml::from_str(&serialized_false)
+            .expect("failed to parse config with check_updates=false");
+        assert!(!parsed_false.check_updates);
     }
 }

@@ -20,8 +20,8 @@ compact_mode = false
 check_updates = true
 
 # Window dimensions (width and height in logical pixels)
-window_width = 832.7
-window_height = 530.0
+window_width = 360.0
+window_height = 440.0
 
 # Displayed metrics (set to false to hide in cards and widgets)
 show_subscribers = true
