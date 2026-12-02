@@ -333,7 +333,8 @@ impl YouTubeFetcher {
         }
 
         let subscriber_text = format!("{} subscribers", subscriber_count);
-        let views_text = format!("{} views", views_count);
+        let mut views_count = views_count;
+        let mut views_text = format!("{} views", views_count);
         let video_count_text = format!("{} videos", video_count);
 
         let mut total_comments = 0;
@@ -352,6 +353,22 @@ impl YouTubeFetcher {
 
             if !uploads_playlist_id.is_empty() {
                 self.sync_channel_videos(&db, &channel_id, &uploads_playlist_id, api_key);
+            }
+
+            let tracked_views = db.get_channel_total_views(&channel_id).unwrap_or(0);
+            let effective_views = views_count.max(tracked_views);
+            if effective_views != views_count {
+                views_count = effective_views;
+                views_text = format!("{} views", effective_views);
+                let _ = db.upsert_channel(
+                    &channel_id,
+                    &clean_handle,
+                    &title,
+                    &uploads_playlist_id,
+                    subscriber_count,
+                    effective_views,
+                    video_count,
+                );
             }
 
             if let Ok(comments) = db.get_channel_total_comments(&channel_id) {
@@ -771,7 +788,7 @@ impl YouTubeFetcher {
         }
 
         let subscriber_count = parse_subscriber_count(&subscriber_text);
-        let views_count = parse_subscriber_count(&views_text);
+        let mut views_count = parse_subscriber_count(&views_text);
         let video_count = parse_subscriber_count(&video_count_text);
 
         let channel_id = json
@@ -784,6 +801,11 @@ impl YouTubeFetcher {
         let mut latest_comment = None;
         if let Some(cid) = &channel_id {
             if let Ok(db) = crate::db::Database::open() {
+                let tracked_views = db.get_channel_total_views(cid).unwrap_or(0);
+                if tracked_views > views_count {
+                    views_count = tracked_views;
+                    views_text = format!("{} views", tracked_views);
+                }
                 let _ = db.upsert_channel(
                     cid,
                     handle,

@@ -355,20 +355,28 @@ impl Database {
         }
     }
 
-    pub fn get_channel_total_comments(&self, channel_id: &str) -> Result<u64> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT COALESCE(SUM(comments), 0) FROM videos WHERE channel_id = ?1;")?;
+    fn sum_channel_video_column(&self, channel_id: &str, column: &str) -> Result<u64> {
+        let query = match column {
+            "views" => "SELECT COALESCE(SUM(views), 0) FROM videos WHERE channel_id = ?1;",
+            "likes" => "SELECT COALESCE(SUM(likes), 0) FROM videos WHERE channel_id = ?1;",
+            "comments" => "SELECT COALESCE(SUM(comments), 0) FROM videos WHERE channel_id = ?1;",
+            _ => return Ok(0),
+        };
+        let mut stmt = self.conn.prepare(query)?;
         let total: i64 = stmt.query_row(params![channel_id], |row| row.get(0))?;
         Ok(total.max(0) as u64)
     }
 
+    pub fn get_channel_total_views(&self, channel_id: &str) -> Result<u64> {
+        self.sum_channel_video_column(channel_id, "views")
+    }
+
+    pub fn get_channel_total_comments(&self, channel_id: &str) -> Result<u64> {
+        self.sum_channel_video_column(channel_id, "comments")
+    }
+
     pub fn get_channel_total_likes(&self, channel_id: &str) -> Result<u64> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT COALESCE(SUM(likes), 0) FROM videos WHERE channel_id = ?1;")?;
-        let total: i64 = stmt.query_row(params![channel_id], |row| row.get(0))?;
-        Ok(total.max(0) as u64)
+        self.sum_channel_video_column(channel_id, "likes")
     }
 
     pub fn get_channel_latest_comment(
@@ -588,5 +596,24 @@ mod tests {
         assert!(!list[1].is_short_video());
         assert_eq!(list[1].video_type_label(), "Video");
         assert_eq!(list[1].last_comment_at, 0);
+    }
+
+    #[test]
+    fn test_db_video_views_sum() {
+        let db = Database::open_in_memory().expect("failed to open in-memory db");
+        assert_eq!(db.get_channel_total_views("UC_EMPTY").unwrap(), 0);
+
+        db.upsert_channel("UC12345", "@test", "Test", "UU12345", 10, 198, 2)
+            .unwrap();
+        db.upsert_video(
+            "v1", "UC12345", "Video 1", 1000, 278, 10, 5, false, 0, 0, "", "",
+        )
+        .unwrap();
+        db.upsert_video(
+            "v2", "UC12345", "Video 2", 2000, 100, 20, 15, true, 0, 0, "", "",
+        )
+        .unwrap();
+
+        assert_eq!(db.get_channel_total_views("UC12345").unwrap(), 378);
     }
 }

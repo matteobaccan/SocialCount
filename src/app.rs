@@ -4,7 +4,7 @@
 
 use crate::config::Config;
 use crate::youtube::{ChannelData, YouTubeFetcher};
-use eframe::egui::{self, Color32, Margin, Pos2, Rect, Rounding, Stroke, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -293,6 +293,7 @@ impl SocialCountApp {
         visuals.panel_fill = Color32::TRANSPARENT;
         visuals.window_fill = Color32::TRANSPARENT;
         visuals.override_text_color = Some(Color32::from_rgb(245, 247, 250));
+        cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         cc.egui_ctx.set_visuals(visuals);
 
         let config = Config::load_or_create();
@@ -310,10 +311,12 @@ impl SocialCountApp {
                         data.subscriber_count = cached.subscriber_count;
                         data.initial_subscriber_count = Some(cached.subscriber_count);
                     }
-                    if cached.view_count > 0 {
-                        data.views_text = format!("{} views", cached.view_count);
-                        data.views_count = cached.view_count;
-                        data.initial_views_count = Some(cached.view_count);
+                    let tracked_views = db.get_channel_total_views(&cached.channel_id).unwrap_or(0);
+                    let effective_views = cached.view_count.max(tracked_views);
+                    if effective_views > 0 {
+                        data.views_text = format!("{} views", effective_views);
+                        data.views_count = effective_views;
+                        data.initial_views_count = Some(effective_views);
                     }
                     if cached.video_count > 0 {
                         data.video_count = cached.video_count;
@@ -423,6 +426,71 @@ impl SocialCountApp {
         let channel_known = self.baselined_channels.contains(channel_id);
         record_video_baselines(&mut self.video_baselines, &videos, channel_known);
         self.baselined_channels.insert(channel_id.to_string());
+    }
+
+    /// Syncs per-video baselines and reconciles channel Views total/delta with the sum of
+    /// individual video view deltas so the channel card and per-video breakdown stay coherent.
+    fn sync_channel_with_videos(
+        &mut self,
+        channel_idx: usize,
+        old_views: Option<u64>,
+        channel_id: &str,
+    ) {
+        let Ok(db) = crate::db::Database::open() else {
+            return;
+        };
+        let Ok(videos) = db.get_all_videos(channel_id) else {
+            return;
+        };
+        if videos.is_empty() {
+            return;
+        }
+
+        let was_baselined = self.baselined_channels.contains(channel_id);
+        record_video_baselines(&mut self.video_baselines, &videos, was_baselined);
+        self.baselined_channels.insert(channel_id.to_string());
+
+        let tracked_views: u64 = videos.iter().map(|v| v.views).sum();
+        let (sum_dv, _, _) = sum_video_deltas(&self.video_baselines, &videos);
+
+        let Some(ch) = self.channels.get_mut(channel_idx) else {
+            return;
+        };
+
+        if !was_baselined {
+            let base_views = ch.views_count.max(tracked_views);
+            ch.initial_views_count = Some(base_views);
+            ch.views_count = base_views;
+            ch.views_text = format!("{} views", base_views);
+            ch.views_changed = false;
+            ch.views_changed_at = None;
+
+            ch.initial_total_likes = Some(ch.total_likes);
+            ch.likes_changed = false;
+            ch.likes_changed_at = None;
+
+            ch.initial_total_comments = Some(ch.total_comments);
+            ch.comments_changed = false;
+            ch.comments_changed_at = None;
+        } else {
+            let base_views = ch
+                .initial_views_count
+                .unwrap_or_else(|| ch.views_count.max(tracked_views));
+            ch.initial_views_count = Some(base_views);
+            let next_views = coherent_channel_views(base_views, tracked_views, sum_dv);
+            ch.views_count = next_views;
+            ch.views_text = format!("{} views", next_views);
+
+            if let Some(prev) = old_views {
+                if prev > 0 && next_views != prev {
+                    ch.views_changed = true;
+                    ch.views_changed_at = Some(Instant::now());
+                } else if sum_dv == 0 {
+                    ch.views_changed = false;
+                    ch.views_changed_at = None;
+                }
+            }
+        }
     }
 
     /// Acknowledges the changes of a channel metric, including the per-video indicators
@@ -537,7 +605,7 @@ impl SocialCountApp {
 
         let target_size = if self.is_minimal {
             if !self.is_compact {
-                let current_size = ctx.screen_rect().size();
+                let current_size = ctx.content_rect().size();
                 self.pre_compact_size = Some(current_size);
                 self.config.window_width = current_size.x;
                 self.config.window_height = current_size.y;
@@ -563,7 +631,7 @@ impl SocialCountApp {
         self.config.compact_mode = self.is_compact;
 
         let target_size = if self.is_compact {
-            let current_size = ctx.screen_rect().size();
+            let current_size = ctx.content_rect().size();
             self.pre_compact_size = Some(current_size);
             self.config.window_width = current_size.x;
             self.config.window_height = current_size.y;
@@ -628,7 +696,12 @@ impl SocialCountApp {
             match msg {
                 WorkerMessage::ChannelUpdated(new_data_box) => {
                     let mut new_data = *new_data_box;
-                    let updated_channel_id = new_data.channel_id.clone();
+                    let updated_handle = new_data.handle.clone();
+                    let old_views = self
+                        .channels
+                        .iter()
+                        .find(|c| c.handle == updated_handle)
+                        .map(|c| c.views_count);
                     self.last_channel_fetch
                         .insert(new_data.handle.clone(), Instant::now());
                     if let Some(bytes) = &new_data.avatar_bytes {
@@ -821,8 +894,14 @@ impl SocialCountApp {
                     }
 
                     sort_channels_by_config(&mut self.channels, &self.config.channels);
-                    if let Some(channel_id) = updated_channel_id {
-                        self.sync_video_baselines(&channel_id);
+                    if let Some(pos) = self
+                        .channels
+                        .iter()
+                        .position(|c| c.handle == updated_handle)
+                    {
+                        if let Some(channel_id) = self.channels[pos].channel_id.clone() {
+                            self.sync_channel_with_videos(pos, old_views, &channel_id);
+                        }
                     }
                 }
                 WorkerMessage::UpdateAvailable(tag) => {
@@ -877,13 +956,14 @@ impl eframe::App for SocialCountApp {
         [0.0, 0.0, 0.0, 0.0]
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         #[cfg(windows)]
         self.update_hwnd_and_border_win32();
         #[cfg(windows)]
-        self.update_win32_drag(ctx);
+        self.update_win32_drag(&ctx);
 
-        self.update_textures(ctx);
+        self.update_textures(&ctx);
 
         // Periodic refresh check:
         // If a channel had an error or reported N/A / N/D, retry 1 minute (60s) later.
@@ -960,7 +1040,7 @@ impl eframe::App for SocialCountApp {
         } else if self.is_minimal {
             MINIMAL_SIZE
         } else if self.is_compact {
-            self.compact_size(ctx)
+            self.compact_size(&ctx)
         } else {
             Vec2::new(
                 self.config.window_width.max(280.0),
@@ -970,21 +1050,21 @@ impl eframe::App for SocialCountApp {
 
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         if self.resize_drag.is_none() && !pointer_down {
-            let current_size = ctx.screen_rect().size();
+            let current_size = ctx.content_rect().size();
             if (current_size.x - target_size.x).abs() > 4.0
                 || (current_size.y - target_size.y).abs() > 4.0
             {
-                apply_window_size(ctx, target_size);
+                apply_window_size(&ctx, target_size);
             }
         }
 
         egui::CentralPanel::default()
             .frame(
-                egui::Frame::none()
+                egui::Frame::new()
                     .fill(Color32::TRANSPARENT)
-                    .inner_margin(Margin::same(4.0)),
+                    .inner_margin(Margin::same(4)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 let full_rect = ui.max_rect();
                 let alpha_factor = self.card_opacity as f32 / 255.0;
 
@@ -1006,51 +1086,51 @@ impl eframe::App for SocialCountApp {
 
                 let container_shadow = if self.card_opacity == 0 {
                     egui::epaint::Shadow {
-                        offset: Vec2::ZERO,
-                        blur: 0.0_f32,
-                        spread: 0.0_f32,
+                        offset: [0, 0],
+                        blur: 0,
+                        spread: 0,
                         color: Color32::TRANSPARENT,
                     }
                 } else {
                     egui::epaint::Shadow {
-                        offset: [0.0_f32, 6.0_f32].into(),
-                        blur: 22.0_f32,
-                        spread: 1.0_f32,
+                        offset: [0, 6],
+                        blur: 22,
+                        spread: 1,
                         color: Color32::from_black_alpha((160.0 * alpha_factor).round() as u8),
                     }
                 };
 
                 let container_margin = if is_collapsed && !self.show_profile_manager {
-                    Margin::symmetric(5.0, 3.0)
+                    Margin::symmetric(5, 3)
                 } else {
-                    Margin::symmetric(14.0, 12.0)
+                    Margin::symmetric(14, 12)
                 };
 
-                let _container_response = egui::Frame::none()
+                let _container_response = egui::Frame::new()
                     .fill(container_bg)
                     .stroke(container_stroke)
                     .shadow(container_shadow)
-                    .rounding(Rounding::same(
+                    .corner_radius(CornerRadius::same(
                         if is_collapsed && !self.show_profile_manager {
-                            8.0
+                            8
                         } else {
-                            18.0
+                            18
                         },
                     ))
                     .inner_margin(container_margin)
                     .show(ui, |ui| {
                         if self.show_profile_manager {
-                            self.render_profile_manager(ui, ctx, alpha_factor);
+                            self.render_profile_manager(ui, &ctx, alpha_factor);
                         } else if self.is_minimal {
-                            self.render_header_minimal(ui, ctx);
+                            self.render_header_minimal(ui, &ctx);
                         } else if self.selected_channel_details.is_some() {
-                            self.render_channel_details_view(ui, ctx, alpha_factor);
+                            self.render_channel_details_view(ui, &ctx, alpha_factor);
                         } else {
                             // 1. HEADER (distinct between normal and ultra-compact view)
                             if self.is_compact {
-                                self.render_header_compact(ui, ctx);
+                                self.render_header_compact(ui, &ctx);
                             } else {
-                                self.render_header(ui, ctx);
+                                self.render_header(ui, &ctx);
                             }
 
                             // Top divider line (visible only in normal view when opacity > 0)
@@ -1143,7 +1223,7 @@ impl eframe::App for SocialCountApp {
 
                 // Resize handles and grip (collapsed views size themselves automatically)
                 if !is_collapsed || self.show_profile_manager {
-                    self.render_resize_handles(ui, ctx, full_rect);
+                    self.render_resize_handles(ui, &ctx, full_rect);
                 }
             });
     }
@@ -1164,7 +1244,7 @@ impl SocialCountApp {
         let drag_rect = Rect::from_min_size(header_rect.min, Vec2::new(drag_w, header_h));
         let drag_resp = ui.interact(
             drag_rect,
-            ui.id().with("header_drag"),
+            ui.scope_id().with("header_drag"),
             egui::Sense::click_and_drag(),
         );
 
@@ -1230,7 +1310,7 @@ impl SocialCountApp {
             crate::icons::draw_close_icon(ui.painter(), close_resp.rect.center(), 3.9, close_color);
             if close_resp.clicked() {
                 if !self.is_compact {
-                    let current_size = ctx.screen_rect().size();
+                    let current_size = ctx.content_rect().size();
                     self.config.window_width = current_size.x;
                     self.config.window_height = current_size.y;
                 }
@@ -1386,7 +1466,7 @@ impl SocialCountApp {
         let drag_rect = Rect::from_min_size(header_rect.min, Vec2::new(drag_w, header_h));
         let drag_resp = ui.interact(
             drag_rect,
-            ui.id().with("compact_drag"),
+            ui.scope_id().with("compact_drag"),
             egui::Sense::click_and_drag(),
         );
 
@@ -1416,7 +1496,7 @@ impl SocialCountApp {
         };
         let handle_rect = Rect::from_center_size(header_rect.center(), Vec2::new(28.0, 3.0));
         ui.painter()
-            .rect_filled(handle_rect, Rounding::same(1.5), handle_color);
+            .rect_filled(handle_rect, CornerRadius::same(2), handle_color);
 
         // Micro logo on the left
         let logo_rect = Rect::from_center_size(
@@ -1489,7 +1569,7 @@ impl SocialCountApp {
         let drag_rect = Rect::from_min_size(header_rect.min, Vec2::new(drag_w, header_h));
         let drag_resp = ui.interact(
             drag_rect,
-            ui.id().with("minimal_drag"),
+            ui.scope_id().with("minimal_drag"),
             egui::Sense::click_and_drag(),
         );
 
@@ -1542,7 +1622,7 @@ impl SocialCountApp {
             );
             ui.interact(
                 bubble_rect,
-                ui.id().with("minimal_new_comments"),
+                ui.scope_id().with("minimal_new_comments"),
                 egui::Sense::hover(),
             )
             .on_hover_text("New comments received");
@@ -1613,8 +1693,9 @@ impl SocialCountApp {
         let updated_font = egui::FontId::proportional(11.0);
         let updated_color = Color32::from_rgb(148, 163, 184);
 
-        let text_galley = ui
-            .fonts(|f| f.layout_no_wrap(updated_str.clone(), updated_font.clone(), updated_color));
+        let text_galley = ui.fonts_mut(|f| {
+            f.layout_no_wrap(updated_str.clone(), updated_font.clone(), updated_color)
+        });
         let dot_spacing = 6.0_f32;
         let dot_radius = 3.5_f32;
         let center_content_w = (dot_radius * 2.0) + dot_spacing + text_galley.size().x;
@@ -1624,7 +1705,7 @@ impl SocialCountApp {
         if let Some(tag) = &self.update_available {
             let notice_str = format!("{} available", tag);
             let notice_font = egui::FontId::proportional(10.5);
-            let notice_galley = ui.fonts(|f| {
+            let notice_galley = ui.fonts_mut(|f| {
                 f.layout_no_wrap(notice_str.clone(), notice_font.clone(), Color32::WHITE)
             });
             let notice_rect = Rect::from_min_size(
@@ -1637,7 +1718,7 @@ impl SocialCountApp {
             let notice_resp = ui
                 .interact(
                     notice_rect.expand(2.0),
-                    egui::Id::new("app_update_notice"),
+                    ui.scope_id().with("app_update_notice"),
                     egui::Sense::click(),
                 )
                 .on_hover_text(format!(
@@ -1684,7 +1765,7 @@ impl SocialCountApp {
         let version_font = egui::FontId::proportional(10.5);
         let version_color = Color32::from_rgb(100, 116, 139);
 
-        let version_galley = ui.fonts(|f| {
+        let version_galley = ui.fonts_mut(|f| {
             f.layout_no_wrap(version_str.to_string(), version_font.clone(), version_color)
         });
         let version_pos = Pos2::new(footer_rect.max.x - 10.0, footer_rect.center().y);
@@ -1699,7 +1780,7 @@ impl SocialCountApp {
 
         ui.interact(
             version_rect,
-            egui::Id::new("app_version"),
+            ui.scope_id().with("app_version"),
             egui::Sense::hover(),
         )
         .on_hover_text(format!("SocialCount {}", version_str));
@@ -1732,17 +1813,17 @@ impl SocialCountApp {
 
         let se_resp = ui.interact(
             se_rect,
-            egui::Id::new("resize_se"),
+            ui.scope_id().with("resize_se"),
             egui::Sense::click_and_drag(),
         );
         let east_resp = ui.interact(
             east_rect,
-            egui::Id::new("resize_east"),
+            ui.scope_id().with("resize_east"),
             egui::Sense::click_and_drag(),
         );
         let south_resp = ui.interact(
             south_rect,
-            egui::Id::new("resize_south"),
+            ui.scope_id().with("resize_south"),
             egui::Sense::click_and_drag(),
         );
 
@@ -1762,7 +1843,7 @@ impl SocialCountApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::new(max_w, max_h)));
                 self.resize_drag = Some(ResizeDragState {
                     mode: ResizeMode::SouthEast,
-                    start_window_size: ctx.screen_rect().size(),
+                    start_window_size: ctx.content_rect().size(),
                     start_pointer_pos: pos,
                 });
             }
@@ -1772,7 +1853,7 @@ impl SocialCountApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::new(max_w, max_h)));
                 self.resize_drag = Some(ResizeDragState {
                     mode: ResizeMode::East,
-                    start_window_size: ctx.screen_rect().size(),
+                    start_window_size: ctx.content_rect().size(),
                     start_pointer_pos: pos,
                 });
             }
@@ -1782,7 +1863,7 @@ impl SocialCountApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(Vec2::new(max_w, max_h)));
                 self.resize_drag = Some(ResizeDragState {
                     mode: ResizeMode::South,
-                    start_window_size: ctx.screen_rect().size(),
+                    start_window_size: ctx.content_rect().size(),
                     start_pointer_pos: pos,
                 });
             }
@@ -1792,7 +1873,7 @@ impl SocialCountApp {
         let pointer_down = ui.input(|i| i.pointer.primary_down());
         if !pointer_down {
             if let Some(_drag_state) = self.resize_drag.take() {
-                let current_size = ctx.screen_rect().size();
+                let current_size = ctx.content_rect().size();
                 ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(current_size));
                 ctx.send_viewport_cmd(egui::ViewportCommand::MaxInnerSize(current_size));
                 if !self.is_compact && !self.is_minimal {
@@ -1904,7 +1985,7 @@ impl SocialCountApp {
         let mut open_details = None;
         let mut approve_metric = None;
 
-        let card_frame = egui::Frame::none()
+        let card_frame = egui::Frame::new()
             .fill(if opacity == 0 {
                 Color32::TRANSPARENT
             } else {
@@ -1918,8 +1999,8 @@ impl SocialCountApp {
                     Color32::from_white_alpha((22.0 * alpha_factor).round() as u8),
                 )
             })
-            .rounding(Rounding::same(14.0))
-            .inner_margin(Margin::symmetric(12.0, 10.0));
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::symmetric(12, 10));
 
         card_frame.show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -2021,7 +2102,7 @@ impl SocialCountApp {
                                 )
                                 .fill(Color32::from_rgba_unmultiplied(42, 48, 64, 190))
                                 .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(35)))
-                                .rounding(Rounding::same(6.0)),
+                                .corner_radius(CornerRadius::same(6)),
                             );
                             if details_btn.hovered() {
                                 ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
@@ -2088,7 +2169,7 @@ impl SocialCountApp {
         let alpha_factor = opacity as f32 / 255.0;
         let mut approve_metric = None;
 
-        let card_frame = egui::Frame::none()
+        let card_frame = egui::Frame::new()
             .fill(if opacity == 0 {
                 Color32::TRANSPARENT
             } else {
@@ -2102,8 +2183,8 @@ impl SocialCountApp {
                     Color32::from_white_alpha((18.0 * alpha_factor).round() as u8),
                 )
             })
-            .rounding(Rounding::same(8.0))
-            .inner_margin(Margin::symmetric(4.0, 3.0));
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(4, 3));
 
         card_frame.show(ui, |ui| {
             let avatar_size = 32.0_f32;
@@ -2246,7 +2327,7 @@ impl SocialCountApp {
         let drag_rect = Rect::from_min_size(header_rect.min, Vec2::new(drag_w, header_h));
         let drag_resp = ui.interact(
             drag_rect,
-            ui.id().with("profile_drag"),
+            ui.scope_id().with("profile_drag"),
             egui::Sense::click_and_drag(),
         );
 
@@ -2324,7 +2405,7 @@ impl SocialCountApp {
                 [input_width, 24.0],
                 egui::TextEdit::singleline(&mut self.new_channel_input)
                     .hint_text("e.g. @matteobaccan")
-                    .margin(Margin::symmetric(6.0, 4.0)),
+                    .margin(Margin::symmetric(6, 4)),
             );
 
             let enter_pressed =
@@ -2337,7 +2418,7 @@ impl SocialCountApp {
                         .color(Color32::WHITE),
                 )
                 .fill(Color32::from_rgb(37, 99, 235))
-                .rounding(Rounding::same(5.0)),
+                .corner_radius(CornerRadius::same(5)),
             );
 
             if add_btn.clicked() || enter_pressed {
@@ -2422,11 +2503,11 @@ impl SocialCountApp {
                         let card_bg = Color32::from_rgba_unmultiplied(255, 255, 255, 12);
                         let card_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(20));
 
-                        egui::Frame::none()
+                        egui::Frame::new()
                             .fill(card_bg)
                             .stroke(card_stroke)
-                            .rounding(Rounding::same(8.0))
-                            .inner_margin(Margin::symmetric(8.0, 6.0))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::symmetric(8, 6))
                             .show(ui, |ui| {
                                 if self.editing_channel_idx == Some(idx) {
                                     // Inline update mode (UPDATE)
@@ -2521,7 +2602,7 @@ impl SocialCountApp {
                                                         .fill(Color32::from_rgba_unmultiplied(
                                                             239, 68, 68, 25,
                                                         ))
-                                                        .rounding(Rounding::same(4.0)),
+                                                        .corner_radius(CornerRadius::same(4)),
                                                     )
                                                     .on_hover_text("Delete channel");
                                                 if del_btn.clicked() {
@@ -2539,7 +2620,7 @@ impl SocialCountApp {
                                                                 )),
                                                         )
                                                         .fill(Color32::from_white_alpha(15))
-                                                        .rounding(Rounding::same(4.0)),
+                                                        .corner_radius(CornerRadius::same(4)),
                                                     )
                                                     .on_hover_text("Edit handle");
                                                 if edit_btn.clicked() {
@@ -2626,11 +2707,11 @@ impl SocialCountApp {
         ui.add_space(6.0);
 
         // 4. DISPLAYED METRICS CONFIGURATION
-        egui::Frame::none()
+        egui::Frame::new()
             .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 8))
             .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(15)))
-            .rounding(Rounding::same(6.0))
-            .inner_margin(Margin::symmetric(8.0, 5.0))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.label(
                     egui::RichText::new("Displayed Metrics in Cards:")
@@ -2686,7 +2767,7 @@ impl SocialCountApp {
                     [80.0, 22.0],
                     egui::Button::new(egui::RichText::new("Done").size(12.0).color(Color32::WHITE))
                         .fill(Color32::from_rgb(59, 130, 246))
-                        .rounding(Rounding::same(5.0)),
+                        .corner_radius(CornerRadius::same(5)),
                 );
                 if done_btn.clicked() {
                     self.show_profile_manager = false;
@@ -2730,7 +2811,7 @@ impl SocialCountApp {
         );
         let drag_resp = ui.interact(
             drag_rect,
-            ui.id().with("details_drag"),
+            ui.scope_id().with("details_drag"),
             egui::Sense::click_and_drag(),
         );
 
@@ -2767,7 +2848,7 @@ impl SocialCountApp {
                 )
                 .fill(Color32::from_rgba_unmultiplied(42, 48, 64, 190))
                 .stroke(Stroke::new(1.0_f32, Color32::from_white_alpha(35)))
-                .rounding(Rounding::same(6.0)),
+                .corner_radius(CornerRadius::same(6)),
             );
             if back_resp.hovered() {
                 ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
@@ -2868,7 +2949,7 @@ impl SocialCountApp {
                                 1.0_f32,
                                 Color32::from_rgba_unmultiplied(255, 255, 255, 45),
                             ))
-                            .rounding(Rounding::same(6.0)),
+                            .corner_radius(CornerRadius::same(6)),
                         );
                         if yt_btn.hovered() {
                             ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
@@ -2890,7 +2971,7 @@ impl SocialCountApp {
                                 1.0_f32,
                                 Color32::from_rgba_unmultiplied(255, 255, 255, 45),
                             ))
-                            .rounding(Rounding::same(6.0)),
+                            .corner_radius(CornerRadius::same(6)),
                         );
                         if export_btn.hovered() {
                             ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
@@ -3062,11 +3143,11 @@ impl SocialCountApp {
                 if let Some((msg, time)) = &self.export_notification {
                     if time.elapsed() < std::time::Duration::from_secs(5) {
                         ui.add_space(6.0);
-                        egui::Frame::none()
+                        egui::Frame::new()
                             .fill(Color32::from_rgba_unmultiplied(16, 149, 106, 60))
                             .stroke(Stroke::new(1.0_f32, Color32::from_rgb(52, 211, 153)))
-                            .rounding(Rounding::same(6.0))
-                            .inner_margin(Margin::symmetric(10.0, 6.0))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(10, 6))
                             .show(ui, |ui| {
                                 ui.label(
                                     egui::RichText::new(msg)
@@ -3096,10 +3177,10 @@ impl SocialCountApp {
                             .color(Color32::from_rgb(226, 232, 240)),
                     );
                     ui.add_space(4.0);
-                    egui::Frame::none()
+                    egui::Frame::new()
                         .fill(Color32::from_rgba_unmultiplied(30, 34, 46, 180))
-                        .rounding(Rounding::same(8.0))
-                        .inner_margin(Margin::same(10.0))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
                             ui.label(
                                 egui::RichText::new("No cached videos yet in SQLite database.")
@@ -3173,23 +3254,24 @@ impl SocialCountApp {
 
                             ui.painter().rect_filled(
                                 header_rect,
-                                Rounding {
-                                    nw: 6.0,
-                                    ne: 6.0,
-                                    sw: 0.0,
-                                    se: 0.0,
+                                CornerRadius {
+                                    nw: 6,
+                                    ne: 6,
+                                    sw: 0,
+                                    se: 0,
                                 },
                                 Color32::from_rgba_unmultiplied(32, 38, 52, 220),
                             );
                             ui.painter().rect_stroke(
                                 header_rect,
-                                Rounding {
-                                    nw: 6.0,
-                                    ne: 6.0,
-                                    sw: 0.0,
-                                    se: 0.0,
+                                CornerRadius {
+                                    nw: 6,
+                                    ne: 6,
+                                    sw: 0,
+                                    se: 0,
                                 },
                                 Stroke::new(1.0_f32, Color32::from_white_alpha(20)),
+                                StrokeKind::Middle,
                             );
 
                             let x0 = header_rect.left() + pad_x;
@@ -3415,14 +3497,14 @@ impl SocialCountApp {
                                 };
 
                                 let row_rounding = if is_last {
-                                    Rounding {
-                                        nw: 0.0,
-                                        ne: 0.0,
-                                        sw: 6.0,
-                                        se: 6.0,
+                                    CornerRadius {
+                                        nw: 0,
+                                        ne: 0,
+                                        sw: 6,
+                                        se: 6,
                                     }
                                 } else {
-                                    Rounding::ZERO
+                                    CornerRadius::ZERO
                                 };
 
                                 ui.painter().rect_filled(row_rect, row_rounding, row_bg);
@@ -3430,6 +3512,7 @@ impl SocialCountApp {
                                     row_rect,
                                     row_rounding,
                                     Stroke::new(1.0_f32, Color32::from_white_alpha(15)),
+                                    StrokeKind::Middle,
                                 );
 
                                 let rx0 = row_rect.left() + pad_x;
@@ -3469,7 +3552,7 @@ impl SocialCountApp {
                                 let title_resp = ui
                                     .interact(
                                         title_cell_rect,
-                                        ui.id().with(("v_title_click", &v.video_id)),
+                                        ui.scope_id().with(("v_title_click", &v.video_id)),
                                         egui::Sense::click(),
                                     )
                                     .on_hover_text(format!(
@@ -3499,7 +3582,7 @@ impl SocialCountApp {
                                     title_avail_w,
                                     font_id.clone(),
                                 );
-                                let title_galley = ui.fonts(|f| {
+                                let title_galley = ui.fonts_mut(|f| {
                                     f.layout_no_wrap(
                                         truncated_title,
                                         font_id.clone(),
@@ -3558,17 +3641,18 @@ impl SocialCountApp {
 
                                 ui.painter().rect_filled(
                                     badge_rect,
-                                    Rounding::same(3.5_f32),
+                                    CornerRadius::same(4),
                                     badge_bg,
                                 );
                                 ui.painter().rect_stroke(
                                     badge_rect,
-                                    Rounding::same(3.5_f32),
+                                    CornerRadius::same(4),
                                     badge_stroke,
+                                    StrokeKind::Middle,
                                 );
 
                                 let badge_font = egui::FontId::proportional(9.0);
-                                let badge_galley = ui.fonts(|f| {
+                                let badge_galley = ui.fonts_mut(|f| {
                                     f.layout_no_wrap(
                                         badge_text.to_string(),
                                         badge_font,
@@ -3583,7 +3667,7 @@ impl SocialCountApp {
 
                                 ui.interact(
                                     type_cell_rect,
-                                    ui.id().with(("v_type_h", &v.video_id)),
+                                    ui.scope_id().with(("v_type_h", &v.video_id)),
                                     egui::Sense::hover(),
                                 )
                                 .on_hover_text(badge_tooltip);
@@ -3592,11 +3676,11 @@ impl SocialCountApp {
                                 let age_str = format_unix_timestamp(v.published_at);
                                 ui.interact(
                                     age_cell_rect,
-                                    ui.id().with(("v_age_h", &v.video_id)),
+                                    ui.scope_id().with(("v_age_h", &v.video_id)),
                                     egui::Sense::hover(),
                                 )
                                 .on_hover_text(format!("Published: {}", age_str));
-                                let age_galley = ui.fonts(|f| {
+                                let age_galley = ui.fonts_mut(|f| {
                                     f.layout_no_wrap(
                                         age_str,
                                         font_id.clone(),
@@ -3622,7 +3706,7 @@ impl SocialCountApp {
                                     crate::youtube::clean_stat_number(&v.views.to_string());
                                 ui.interact(
                                     views_cell_rect,
-                                    ui.id().with(("v_views_h", &v.video_id)),
+                                    ui.scope_id().with(("v_views_h", &v.video_id)),
                                     egui::Sense::hover(),
                                 )
                                 .on_hover_text(format!(
@@ -3630,7 +3714,7 @@ impl SocialCountApp {
                                     views_fmt,
                                     video_delta_tooltip(delta_views)
                                 ));
-                                let views_galley = ui.fonts(|f| {
+                                let views_galley = ui.fonts_mut(|f| {
                                     f.layout_no_wrap(
                                         views_str,
                                         font_id.clone(),
@@ -3662,7 +3746,7 @@ impl SocialCountApp {
                                     crate::youtube::clean_stat_number(&v.likes.to_string());
                                 ui.interact(
                                     likes_cell_rect,
-                                    ui.id().with(("v_likes_h", &v.video_id)),
+                                    ui.scope_id().with(("v_likes_h", &v.video_id)),
                                     egui::Sense::hover(),
                                 )
                                 .on_hover_text(format!(
@@ -3670,7 +3754,7 @@ impl SocialCountApp {
                                     likes_fmt,
                                     video_delta_tooltip(delta_likes)
                                 ));
-                                let likes_galley = ui.fonts(|f| {
+                                let likes_galley = ui.fonts_mut(|f| {
                                     f.layout_no_wrap(
                                         likes_str,
                                         font_id.clone(),
@@ -3713,7 +3797,7 @@ impl SocialCountApp {
                                 };
                                 ui.interact(
                                     comms_cell_rect,
-                                    ui.id().with(("v_comms_h", &v.video_id)),
+                                    ui.scope_id().with(("v_comms_h", &v.video_id)),
                                     egui::Sense::hover(),
                                 )
                                 .on_hover_text(format!(
@@ -3721,7 +3805,7 @@ impl SocialCountApp {
                                     comms_tooltip,
                                     video_delta_tooltip(delta_comments)
                                 ));
-                                let comms_galley = ui.fonts(|f| {
+                                let comms_galley = ui.fonts_mut(|f| {
                                     f.layout_no_wrap(
                                         comms_str,
                                         font_id.clone(),
@@ -3865,11 +3949,12 @@ fn render_detail_stat_pill(
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     ui.painter()
-        .rect_filled(rect, Rounding::same(8.0), bg_color);
+        .rect_filled(rect, CornerRadius::same(8), bg_color);
     ui.painter().rect_stroke(
         rect,
-        Rounding::same(8.0),
+        CornerRadius::same(8),
         Stroke::new(1.0_f32, accent_color),
+        StrokeKind::Middle,
     );
 
     let delta_str = crate::youtube::format_compact_delta(delta);
@@ -4051,7 +4136,7 @@ fn show_metric_tooltip(resp: &egui::Response, data: &MetricTooltipData<'_>) {
             ui.separator();
             ui.add_space(3.0);
 
-            egui::Grid::new(ui.id().with((
+            egui::Grid::new(ui.scope_id().with((
                 "metric_tip_grid",
                 &data.channel.handle,
                 data.metric as u8,
@@ -4201,7 +4286,7 @@ fn show_comments_metric_tooltip(
             ui.separator();
             ui.add_space(3.0);
 
-            egui::Grid::new(ui.id().with(("comments_tip_grid", &channel.handle)))
+            egui::Grid::new(ui.scope_id().with(("comments_tip_grid", &channel.handle)))
                 .num_columns(2)
                 .spacing([14.0, 2.0])
                 .show(ui, |ui| {
@@ -4410,13 +4495,36 @@ pub fn video_deltas(
     }
 }
 
+/// Sum of per-video (views, likes, comments) deltas since baseline across all cached videos
+pub fn sum_video_deltas(
+    baselines: &HashMap<String, VideoBaseline>,
+    videos: &[crate::db::CachedVideo],
+) -> (i64, i64, i64) {
+    videos.iter().fold((0, 0, 0), |(dv, dl, dc), v| {
+        let (v_dv, v_dl, v_dc) = video_deltas(baselines.get(&v.video_id), v);
+        (dv + v_dv, dl + v_dl, dc + v_dc)
+    })
+}
+
+/// Computes coherent channel view count from its baseline and the sum of per-video view deltas,
+/// guaranteeing the total is never below the sum of tracked video views.
+pub fn coherent_channel_views(
+    initial_views: u64,
+    tracked_views: u64,
+    sum_video_delta_views: i64,
+) -> u64 {
+    (initial_views as i64 + sum_video_delta_views)
+        .max(tracked_views as i64)
+        .max(0) as u64
+}
+
 /// Column space needed by a per-video change indicator (zero when unchanged)
 fn video_delta_width(ui: &egui::Ui, delta: i64, font_id: egui::FontId) -> f32 {
     let delta_str = crate::youtube::format_compact_delta(delta);
     if delta_str.is_empty() {
         return 0.0;
     }
-    ui.fonts(|f| {
+    ui.fonts_mut(|f| {
         f.layout_no_wrap(delta_str, font_id, Color32::WHITE)
             .size()
             .x
@@ -4464,7 +4572,7 @@ fn apply_window_size(ctx: &egui::Context, size: Vec2) {
 
 #[derive(Clone, Copy, Debug)]
 struct MetricPillStyle {
-    rounding: f32,
+    rounding: u8,
     font_size: f32,
     delta_font_size: f32,
     icon_gap: f32,
@@ -4476,7 +4584,7 @@ struct MetricPillStyle {
 }
 
 const COMPACT_PILL_STYLE: MetricPillStyle = MetricPillStyle {
-    rounding: 4.0,
+    rounding: 4,
     font_size: 11.0,
     delta_font_size: 9.0,
     icon_gap: 3.0,
@@ -4488,7 +4596,7 @@ const COMPACT_PILL_STYLE: MetricPillStyle = MetricPillStyle {
 };
 
 const NORMAL_PILL_STYLE: MetricPillStyle = MetricPillStyle {
-    rounding: 8.0,
+    rounding: 8,
     font_size: 13.0,
     delta_font_size: 11.0,
     icon_gap: 5.0,
@@ -4632,7 +4740,7 @@ fn compact_metric_content_width(
     channel: &ChannelData,
 ) -> f32 {
     let (text, delta, icon_w) = compact_metric_parts(metric, channel);
-    let text_w = ctx.fonts(|f| {
+    let text_w = ctx.fonts_mut(|f| {
         f.layout_no_wrap(
             text,
             egui::FontId::proportional(COMPACT_PILL_STYLE.font_size),
@@ -4645,7 +4753,7 @@ fn compact_metric_content_width(
     let delta_text_w = if delta_str.is_empty() {
         0.0
     } else {
-        ctx.fonts(|f| {
+        ctx.fonts_mut(|f| {
             f.layout_no_wrap(
                 delta_str,
                 egui::FontId::proportional(COMPACT_PILL_STYLE.delta_font_size),
@@ -4696,7 +4804,7 @@ pub fn sort_videos_list(
 }
 
 fn truncate_text(ui: &egui::Ui, text: &str, max_w: f32, font_id: egui::FontId) -> String {
-    let full_w = ui.fonts(|f| {
+    let full_w = ui.fonts_mut(|f| {
         f.layout_no_wrap(text.to_string(), font_id.clone(), Color32::WHITE)
             .size()
             .x
@@ -4710,7 +4818,7 @@ fn truncate_text(ui: &egui::Ui, text: &str, max_w: f32, font_id: egui::FontId) -
             end -= 1;
         }
         let candidate = format!("{}...", &text[..end]);
-        let w = ui.fonts(|f| {
+        let w = ui.fonts_mut(|f| {
             f.layout_no_wrap(candidate.clone(), font_id.clone(), Color32::WHITE)
                 .size()
                 .x
@@ -4735,7 +4843,11 @@ fn render_table_header_cell(
     tooltip: &str,
 ) -> bool {
     let resp = ui
-        .interact(rect, ui.id().with(("th_cell", label)), egui::Sense::click())
+        .interact(
+            rect,
+            ui.scope_id().with(("th_cell", label)),
+            egui::Sense::click(),
+        )
         .on_hover_text(tooltip);
     if resp.hovered() {
         ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
@@ -4750,7 +4862,7 @@ fn render_table_header_cell(
     };
     if bg_color != Color32::TRANSPARENT {
         ui.painter()
-            .rect_filled(rect, Rounding::same(4.0), bg_color);
+            .rect_filled(rect, CornerRadius::same(4), bg_color);
     }
 
     let text_color = if is_active {
@@ -4762,7 +4874,7 @@ fn render_table_header_cell(
     };
 
     let font_id = egui::FontId::proportional(10.5);
-    let galley = ui.fonts(|f| f.layout_no_wrap(label.to_string(), font_id, text_color));
+    let galley = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font_id, text_color));
 
     let text_pos = if align_right {
         if is_active {
@@ -4937,7 +5049,7 @@ fn render_metric_box(
     }
 
     ui.painter()
-        .rect_filled(box_rect, Rounding::same(style.rounding), bg_color);
+        .rect_filled(box_rect, CornerRadius::same(style.rounding), bg_color);
     let stroke_color = if increased {
         Color32::from_rgb(239, 68, 68)
     } else if changed {
@@ -4952,8 +5064,9 @@ fn render_metric_box(
     };
     ui.painter().rect_stroke(
         box_rect,
-        Rounding::same(style.rounding),
+        CornerRadius::same(style.rounding),
         Stroke::new(stroke_width, stroke_color),
+        StrokeKind::Middle,
     );
 
     let display_val = if is_compact {
@@ -4963,7 +5076,7 @@ fn render_metric_box(
     };
     let exact_val = exact_metric_display_value(metric, channel);
 
-    let val_galley = ui.fonts(|f| f.layout_no_wrap(display_val, font_id, text_color));
+    let val_galley = ui.fonts_mut(|f| f.layout_no_wrap(display_val, font_id, text_color));
     let val_w = val_galley.size().x;
     let val_h = val_galley.size().y;
 
@@ -4975,7 +5088,7 @@ fn render_metric_box(
             Color32::from_rgb(253, 186, 116)
         };
         (
-            Some(ui.fonts(|f| f.layout_no_wrap(delta_str, delta_font, color))),
+            Some(ui.fonts_mut(|f| f.layout_no_wrap(delta_str, delta_font, color))),
             color,
         )
     } else {
@@ -5299,6 +5412,55 @@ mod tests {
         );
         assert_eq!(compact_metric_display_value(CardMetric::Likes, &ch), "3.4K");
         assert_eq!(exact_metric_display_value(CardMetric::Likes, &ch), "3.400");
+    }
+
+    #[test]
+    fn test_sum_video_deltas_and_coherent_views() {
+        let mut baselines = HashMap::new();
+        let mut videos = vec![
+            sample_video("v1", "Epson ET8550", 1, 278, 10, 2, false),
+            sample_video("v2", "Other", 2, 100, 5, 1, false),
+        ];
+
+        // First sync: channel starts with zero differences and total >= tracked sum (378 > 198)
+        record_video_baselines(&mut baselines, &videos, false);
+        let tracked_initial: u64 = videos.iter().map(|v| v.views).sum();
+        let initial_views = 198_u64.max(tracked_initial);
+        assert_eq!(initial_views, 378);
+        let (dv0, _, _) = sum_video_deltas(&baselines, &videos);
+        assert_eq!(dv0, 0);
+        assert_eq!(
+            coherent_channel_views(initial_views, tracked_initial, dv0),
+            378
+        );
+
+        // Videos gain +12 and +3 views -> channel delta equals +15
+        videos[0].views = 290;
+        videos[1].views = 103;
+        let tracked_next: u64 = videos.iter().map(|v| v.views).sum();
+        let (dv1, _, _) = sum_video_deltas(&baselines, &videos);
+        assert_eq!(dv1, 15);
+        let next_total = coherent_channel_views(initial_views, tracked_next, dv1);
+        assert_eq!(next_total, 393);
+        assert_eq!(next_total - initial_views, 15);
+
+        // Larger channel where API baseline exceeds tracked videos sum
+        let large_init = 500_000_u64;
+        let large_next = coherent_channel_views(large_init, 80_020, 20);
+        assert_eq!(large_next, 500_020);
+        assert_eq!(large_next - large_init, 20);
+
+        // New video published mid-session counts all its views as new delta
+        let new_vid = sample_video("v3", "New", 3, 25, 2, 0, false);
+        videos.push(new_vid);
+        record_video_baselines(&mut baselines, &videos, true);
+        let tracked_after_new: u64 = videos.iter().map(|v| v.views).sum();
+        let (dv2, _, _) = sum_video_deltas(&baselines, &videos);
+        assert_eq!(dv2, 40);
+        assert_eq!(
+            coherent_channel_views(initial_views, tracked_after_new, dv2),
+            418
+        );
     }
 
     #[test]

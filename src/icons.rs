@@ -2,7 +2,7 @@
 // by Matteo Baccan
 // https://github.com/matteobaccan/SocialCount
 
-use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use eframe::epaint::QuadraticBezierShape;
 
 /// Draws the vector YouTube badge logo
@@ -22,6 +22,7 @@ pub fn draw_youtube_icon(painter: &Painter, rect: Rect) {
         badge_rect,
         4.0_f32,
         Stroke::new(1.0_f32, Color32::from_white_alpha(40)),
+        StrokeKind::Middle,
     );
 
     // Centered white play triangle
@@ -186,7 +187,7 @@ pub fn draw_video_icon(painter: &Painter, rect: Rect, color: Color32) {
     );
     let fill_color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 65);
     painter.rect_filled(body_rect, 3.0_f32, fill_color);
-    painter.rect_stroke(body_rect, 3.0_f32, stroke);
+    painter.rect_stroke(body_rect, 3.0_f32, stroke, StrokeKind::Middle);
 
     // Lens trapezoid on the right
     let p0 = Pos2::new(body_rect.right(), center.y - body_h * 0.28);
@@ -212,7 +213,7 @@ pub fn draw_comment_icon(painter: &Painter, rect: Rect, color: Color32) {
     );
     let fill_color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 65);
     painter.rect_filled(bubble_rect, 3.5_f32, fill_color);
-    painter.rect_stroke(bubble_rect, 3.5_f32, stroke);
+    painter.rect_stroke(bubble_rect, 3.5_f32, stroke, StrokeKind::Middle);
 
     // Tail at bottom left
     let t0 = Pos2::new(
@@ -296,7 +297,12 @@ pub fn draw_collapse_icon(painter: &Painter, center: Pos2, half_width: f32, colo
 /// Draws vector expand icon (window outline) used to restore the full view
 pub fn draw_expand_icon(painter: &Painter, center: Pos2, half_size: f32, color: Color32) {
     let rect = Rect::from_center_size(center, Vec2::splat(half_size * 2.0));
-    painter.rect_stroke(rect, 1.5_f32, Stroke::new(1.3_f32, color));
+    painter.rect_stroke(
+        rect,
+        1.5_f32,
+        Stroke::new(1.3_f32, color),
+        StrokeKind::Middle,
+    );
     painter.hline(
         rect.x_range(),
         rect.top() + 1.0,
