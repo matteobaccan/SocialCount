@@ -489,7 +489,7 @@ impl SocialCountApp {
     /// Smallest window size that still shows every channel and all of its visible counters
     fn compact_size(&self, ctx: &egui::Context) -> Vec2 {
         let metrics = self.visible_metrics();
-        let box_padding = 10.0_f32;
+        let box_padding = 14.0_f32;
         let col_gap = 4.0_f32;
 
         let mut right_w = 80.0_f32;
@@ -3947,6 +3947,206 @@ fn format_unix_timestamp(ts: u64) -> String {
     }
 }
 
+fn format_delta_percent(delta: i64, initial: u64) -> Option<String> {
+    if delta == 0 || initial == 0 {
+        return None;
+    }
+    let pct = (delta as f64 / initial as f64) * 100.0;
+    if pct.abs() < 0.01 {
+        return None;
+    }
+    if pct.abs() < 10.0 {
+        Some(format!("({:+.2}%)", pct))
+    } else {
+        Some(format!("({:+.1}%)", pct))
+    }
+}
+
+fn format_elapsed_secs(secs: u64) -> String {
+    if secs < 60 {
+        "just now".to_string()
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else if secs < 86400 {
+        format!("{}h ago", secs / 3600)
+    } else {
+        format!("{}d ago", secs / 86400)
+    }
+}
+
+fn format_channel_subtitle(channel: &ChannelData) -> String {
+    if channel
+        .title
+        .eq_ignore_ascii_case(channel.handle.trim_start_matches('@'))
+    {
+        channel.handle.clone()
+    } else {
+        format!("{} ({})", channel.title, channel.handle)
+    }
+}
+
+struct MetricTooltipData<'a> {
+    metric: CardMetric,
+    channel: &'a ChannelData,
+    exact_val: &'a str,
+    initial: Option<u64>,
+    delta: i64,
+    changed: bool,
+    changed_at: Option<Instant>,
+}
+
+fn show_metric_tooltip(resp: &egui::Response, data: &MetricTooltipData<'_>) {
+    let (title, accent_color) = match data.metric {
+        CardMetric::Subscribers => ("Subscribers", Color32::from_rgb(52, 211, 153)),
+        CardMetric::Views => ("Views", Color32::from_rgb(96, 165, 250)),
+        CardMetric::Videos => ("Videos", Color32::from_rgb(192, 132, 252)),
+        CardMetric::Comments => ("Tracked Comments", Color32::from_rgb(251, 191, 36)),
+        CardMetric::Likes => ("Likes", Color32::from_rgb(251, 113, 133)),
+    };
+
+    resp.clone().on_hover_ui(|ui| {
+        ui.set_max_width(280.0);
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(title)
+                        .strong()
+                        .size(12.5)
+                        .color(accent_color),
+                );
+                if data.delta != 0 {
+                    let delta_exact = crate::youtube::format_signed_exact_delta(data.delta);
+                    let header_delta_color = if data.delta > 0 {
+                        Color32::from_rgb(248, 113, 113)
+                    } else {
+                        Color32::from_rgb(251, 146, 60)
+                    };
+                    ui.label(
+                        egui::RichText::new(delta_exact)
+                            .strong()
+                            .size(11.5)
+                            .color(header_delta_color),
+                    );
+                    if let Some(pct_str) = data
+                        .initial
+                        .and_then(|init| format_delta_percent(data.delta, init))
+                    {
+                        let pct_color = if data.delta > 0 {
+                            Color32::from_rgb(252, 165, 165)
+                        } else {
+                            Color32::from_rgb(253, 186, 116)
+                        };
+                        ui.label(egui::RichText::new(pct_str).size(10.5).color(pct_color));
+                    }
+                }
+            });
+
+            ui.label(
+                egui::RichText::new(format_channel_subtitle(data.channel))
+                    .size(10.5)
+                    .color(Color32::from_rgb(148, 163, 184)),
+            );
+
+            ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
+
+            egui::Grid::new(ui.id().with((
+                "metric_tip_grid",
+                &data.channel.handle,
+                data.metric as u8,
+            )))
+            .num_columns(2)
+            .spacing([14.0, 2.0])
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("Total")
+                        .size(11.0)
+                        .color(Color32::from_rgb(148, 163, 184)),
+                );
+                ui.label(
+                    egui::RichText::new(data.exact_val)
+                        .strong()
+                        .size(11.5)
+                        .color(Color32::from_rgb(248, 250, 252)),
+                );
+                ui.end_row();
+
+                if let Some(init) = data.initial {
+                    if data.delta != 0 {
+                        ui.label(
+                            egui::RichText::new("At launch")
+                                .size(11.0)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.label(
+                            egui::RichText::new(crate::youtube::clean_stat_number(
+                                &init.to_string(),
+                            ))
+                            .size(11.0)
+                            .color(Color32::from_rgb(203, 213, 225)),
+                        );
+                        ui.end_row();
+
+                        let mut since_str = crate::youtube::format_signed_exact_delta(data.delta);
+                        if let Some(pct_str) = format_delta_percent(data.delta, init) {
+                            since_str.push(' ');
+                            since_str.push_str(&pct_str);
+                        }
+                        let since_color = if data.delta > 0 {
+                            Color32::from_rgb(252, 165, 165)
+                        } else {
+                            Color32::from_rgb(253, 186, 116)
+                        };
+                        ui.label(
+                            egui::RichText::new("Since launch")
+                                .size(11.0)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.label(egui::RichText::new(since_str).size(11.0).color(since_color));
+                        ui.end_row();
+                    } else {
+                        ui.label(
+                            egui::RichText::new("Since launch")
+                                .size(11.0)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.label(
+                            egui::RichText::new("No change")
+                                .size(11.0)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.end_row();
+                    }
+                }
+
+                if let Some(ts) = data.changed_at {
+                    ui.label(
+                        egui::RichText::new("Last change")
+                            .size(11.0)
+                            .color(Color32::from_rgb(148, 163, 184)),
+                    );
+                    ui.label(
+                        egui::RichText::new(format_elapsed_secs(ts.elapsed().as_secs()))
+                            .size(11.0)
+                            .color(Color32::from_rgb(203, 213, 225)),
+                    );
+                    ui.end_row();
+                }
+            });
+
+            if data.delta != 0 || data.changed {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Double-click to acknowledge changes")
+                        .size(10.5)
+                        .color(Color32::from_rgb(96, 165, 250)),
+                );
+            }
+        });
+    });
+}
+
 fn show_comments_metric_tooltip(
     resp: &egui::Response,
     channel: &ChannelData,
@@ -3964,44 +4164,123 @@ fn show_comments_metric_tooltip(
                         .size(12.5)
                         .color(Color32::from_rgb(251, 191, 36)),
                 );
-                if delta_comments > 0 {
+                if delta_comments != 0 {
+                    let delta_exact = crate::youtube::format_signed_exact_delta(delta_comments);
+                    let header_delta_color = if delta_comments > 0 {
+                        Color32::from_rgb(248, 113, 113)
+                    } else {
+                        Color32::from_rgb(251, 146, 60)
+                    };
                     ui.label(
-                        egui::RichText::new(format!("(+{} new)", delta_comments))
-                            .size(11.0)
-                            .color(Color32::from_rgb(239, 68, 68))
+                        egui::RichText::new(delta_exact)
+                            .size(11.5)
+                            .color(header_delta_color)
                             .strong(),
                     );
+                    if let Some(pct_str) = channel
+                        .initial_total_comments
+                        .and_then(|init| format_delta_percent(delta_comments, init))
+                    {
+                        let pct_color = if delta_comments > 0 {
+                            Color32::from_rgb(252, 165, 165)
+                        } else {
+                            Color32::from_rgb(253, 186, 116)
+                        };
+                        ui.label(egui::RichText::new(pct_str).size(10.5).color(pct_color));
+                    }
                 }
             });
-            ui.add_space(2.0);
 
-            if let Some(init) = channel.initial_total_comments {
-                if delta_comments != 0 {
+            ui.label(
+                egui::RichText::new(format_channel_subtitle(channel))
+                    .size(10.5)
+                    .color(Color32::from_rgb(148, 163, 184)),
+            );
+
+            ui.add_space(3.0);
+            ui.separator();
+            ui.add_space(3.0);
+
+            egui::Grid::new(ui.id().with(("comments_tip_grid", &channel.handle)))
+                .num_columns(2)
+                .spacing([14.0, 2.0])
+                .show(ui, |ui| {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Total: {} | Since launch: {:+} (initial: {})",
-                            comments_num, delta_comments, init
-                        ))
-                        .size(11.0)
-                        .color(Color32::from_rgb(226, 232, 240)),
+                        egui::RichText::new("Total")
+                            .size(11.0)
+                            .color(Color32::from_rgb(148, 163, 184)),
                     );
-                } else {
                     ui.label(
-                        egui::RichText::new(format!(
-                            "Total: {} (no change since launch)",
-                            comments_num
-                        ))
-                        .size(11.0)
-                        .color(Color32::from_rgb(226, 232, 240)),
+                        egui::RichText::new(comments_num)
+                            .strong()
+                            .size(11.5)
+                            .color(Color32::from_rgb(248, 250, 252)),
                     );
-                }
-            } else {
-                ui.label(
-                    egui::RichText::new(format!("Total: {}", comments_num))
-                        .size(11.0)
-                        .color(Color32::from_rgb(226, 232, 240)),
-                );
-            }
+                    ui.end_row();
+
+                    if let Some(init) = channel.initial_total_comments {
+                        if delta_comments != 0 {
+                            ui.label(
+                                egui::RichText::new("At launch")
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.label(
+                                egui::RichText::new(crate::youtube::clean_stat_number(
+                                    &init.to_string(),
+                                ))
+                                .size(11.0)
+                                .color(Color32::from_rgb(203, 213, 225)),
+                            );
+                            ui.end_row();
+
+                            let mut since_str =
+                                crate::youtube::format_signed_exact_delta(delta_comments);
+                            if let Some(pct_str) = format_delta_percent(delta_comments, init) {
+                                since_str.push(' ');
+                                since_str.push_str(&pct_str);
+                            }
+                            let since_color = if delta_comments > 0 {
+                                Color32::from_rgb(252, 165, 165)
+                            } else {
+                                Color32::from_rgb(253, 186, 116)
+                            };
+                            ui.label(
+                                egui::RichText::new("Since launch")
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.label(egui::RichText::new(since_str).size(11.0).color(since_color));
+                            ui.end_row();
+                        } else {
+                            ui.label(
+                                egui::RichText::new("Since launch")
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.label(
+                                egui::RichText::new("No change")
+                                    .size(11.0)
+                                    .color(Color32::from_rgb(148, 163, 184)),
+                            );
+                            ui.end_row();
+                        }
+                    }
+
+                    if let Some(ts) = channel.comments_changed_at {
+                        ui.label(
+                            egui::RichText::new("Last change")
+                                .size(11.0)
+                                .color(Color32::from_rgb(148, 163, 184)),
+                        );
+                        ui.label(
+                            egui::RichText::new(format_elapsed_secs(ts.elapsed().as_secs()))
+                                .size(11.0)
+                                .color(Color32::from_rgb(203, 213, 225)),
+                        );
+                        ui.end_row();
+                    }
+                });
 
             if let Some(comm) = latest_comm {
                 ui.add_space(5.0);
@@ -4183,45 +4462,167 @@ fn apply_window_size(ctx: &egui::Context, size: Vec2) {
     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
 }
 
+#[derive(Clone, Copy, Debug)]
+struct MetricPillStyle {
+    rounding: f32,
+    font_size: f32,
+    delta_font_size: f32,
+    icon_gap: f32,
+    delta_gap: f32,
+    dot_radius: f32,
+    dot_gap: f32,
+    stroke_changed: f32,
+    pad_x: f32,
+}
+
+const COMPACT_PILL_STYLE: MetricPillStyle = MetricPillStyle {
+    rounding: 4.0,
+    font_size: 11.0,
+    delta_font_size: 9.0,
+    icon_gap: 3.0,
+    delta_gap: 4.0,
+    dot_radius: 2.5,
+    dot_gap: 2.5,
+    stroke_changed: 1.5,
+    pad_x: 4.0,
+};
+
+const NORMAL_PILL_STYLE: MetricPillStyle = MetricPillStyle {
+    rounding: 8.0,
+    font_size: 13.0,
+    delta_font_size: 11.0,
+    icon_gap: 5.0,
+    delta_gap: 5.0,
+    dot_radius: 3.5,
+    dot_gap: 3.0,
+    stroke_changed: 1.8,
+    pad_x: 6.0,
+};
+
+fn metric_pill_content_width(
+    icon_w: f32,
+    val_w: f32,
+    delta_text_w: f32,
+    increased: bool,
+    style: &MetricPillStyle,
+) -> f32 {
+    let has_indicator = increased || delta_text_w > 0.0;
+    let dot_w = if increased {
+        style.dot_radius * 2.0
+            + if delta_text_w > 0.0 {
+                style.dot_gap
+            } else {
+                0.0
+            }
+    } else {
+        0.0
+    };
+    let indicator_w = if has_indicator {
+        style.delta_gap + dot_w + delta_text_w
+    } else {
+        0.0
+    };
+    icon_w + style.icon_gap + val_w + indicator_w
+}
+
+/// Abbreviated metric display text used inside compact pills
+fn compact_metric_display_value(metric: CardMetric, channel: &ChannelData) -> String {
+    match metric {
+        CardMetric::Subscribers => {
+            if channel.subscriber_count > 0 {
+                format_compact_metric(channel.subscriber_count)
+            } else {
+                crate::youtube::clean_stat_number(&channel.subscriber_text)
+            }
+        }
+        CardMetric::Views => {
+            if channel.views_count > 0 {
+                format_compact_metric(channel.views_count)
+            } else {
+                crate::youtube::clean_stat_number(&channel.views_text)
+            }
+        }
+        CardMetric::Videos => {
+            if channel.video_count > 0 {
+                format_compact_metric(channel.video_count)
+            } else if !channel.video_count_text.is_empty() && channel.video_count_text != "-" {
+                crate::youtube::clean_stat_number(&channel.video_count_text)
+            } else {
+                "-".to_string()
+            }
+        }
+        CardMetric::Comments => {
+            if channel.total_comments > 0 {
+                format_compact_metric(channel.total_comments)
+            } else {
+                "-".to_string()
+            }
+        }
+        CardMetric::Likes => {
+            if channel.total_likes > 0 {
+                format_compact_metric(channel.total_likes)
+            } else {
+                "-".to_string()
+            }
+        }
+    }
+}
+
+/// Full exact metric display text used in normal cards and tooltips
+fn exact_metric_display_value(metric: CardMetric, channel: &ChannelData) -> String {
+    match metric {
+        CardMetric::Subscribers => {
+            let cleaned = crate::youtube::clean_stat_number(&channel.subscriber_text);
+            if (!cleaned.is_empty() && cleaned != "-") || channel.subscriber_count == 0 {
+                cleaned
+            } else {
+                crate::youtube::clean_stat_number(&channel.subscriber_count.to_string())
+            }
+        }
+        CardMetric::Views => {
+            let cleaned = crate::youtube::clean_stat_number(&channel.views_text);
+            if (!cleaned.is_empty() && cleaned != "-") || channel.views_count == 0 {
+                cleaned
+            } else {
+                crate::youtube::clean_stat_number(&channel.views_count.to_string())
+            }
+        }
+        CardMetric::Videos => {
+            if channel.video_count > 0 {
+                crate::youtube::clean_stat_number(&channel.video_count.to_string())
+            } else if !channel.video_count_text.is_empty() && channel.video_count_text != "-" {
+                crate::youtube::clean_stat_number(&channel.video_count_text)
+            } else {
+                "-".to_string()
+            }
+        }
+        CardMetric::Comments => {
+            if channel.total_comments > 0 {
+                crate::youtube::clean_stat_number(&channel.total_comments.to_string())
+            } else {
+                "-".to_string()
+            }
+        }
+        CardMetric::Likes => {
+            if channel.total_likes > 0 {
+                crate::youtube::clean_stat_number(&channel.total_likes.to_string())
+            } else {
+                "-".to_string()
+            }
+        }
+    }
+}
+
 /// Value and delta shown by a compact counter pill, with the width of its icon
 fn compact_metric_parts(metric: CardMetric, channel: &ChannelData) -> (String, i64, f32) {
-    let count_or_dash = |count: u64| {
-        if count > 0 {
-            crate::youtube::clean_stat_number(&count.to_string())
-        } else {
-            "-".to_string()
-        }
+    let (delta, icon_w) = match metric {
+        CardMetric::Subscribers => (channel.delta_subscribers(), 11.0),
+        CardMetric::Views => (channel.delta_views(), 12.0),
+        CardMetric::Videos => (channel.delta_video_count(), 11.0),
+        CardMetric::Comments => (channel.delta_comments(), 11.0),
+        CardMetric::Likes => (channel.delta_likes(), 11.0),
     };
-    match metric {
-        CardMetric::Subscribers => (
-            crate::youtube::clean_stat_number(&channel.subscriber_text),
-            channel.delta_subscribers(),
-            11.0,
-        ),
-        CardMetric::Views => (
-            crate::youtube::clean_stat_number(&channel.views_text),
-            channel.delta_views(),
-            12.0,
-        ),
-        CardMetric::Videos => {
-            let text = if channel.video_count > 0 {
-                crate::youtube::clean_stat_number(&channel.video_count.to_string())
-            } else {
-                crate::youtube::clean_stat_number(&channel.video_count_text)
-            };
-            (text, channel.delta_video_count(), 11.0)
-        }
-        CardMetric::Comments => (
-            count_or_dash(channel.total_comments),
-            channel.delta_comments(),
-            11.0,
-        ),
-        CardMetric::Likes => (
-            count_or_dash(channel.total_likes),
-            channel.delta_likes(),
-            11.0,
-        ),
-    }
+    (compact_metric_display_value(metric, channel), delta, icon_w)
 }
 
 /// Width needed by the content of a compact counter pill (icon, value, marker and delta)
@@ -4231,24 +4632,30 @@ fn compact_metric_content_width(
     channel: &ChannelData,
 ) -> f32 {
     let (text, delta, icon_w) = compact_metric_parts(metric, channel);
-    let item_gap = 3.0_f32;
     let text_w = ctx.fonts(|f| {
-        f.layout_no_wrap(text, egui::FontId::proportional(11.0), Color32::WHITE)
-            .size()
-            .x
+        f.layout_no_wrap(
+            text,
+            egui::FontId::proportional(COMPACT_PILL_STYLE.font_size),
+            Color32::WHITE,
+        )
+        .size()
+        .x
     });
     let delta_str = crate::youtube::format_compact_delta(delta);
-    let delta_w = if delta_str.is_empty() {
+    let delta_text_w = if delta_str.is_empty() {
         0.0
     } else {
         ctx.fonts(|f| {
-            f.layout_no_wrap(delta_str, egui::FontId::proportional(9.0), Color32::WHITE)
-                .size()
-                .x
-        }) + 3.0
+            f.layout_no_wrap(
+                delta_str,
+                egui::FontId::proportional(COMPACT_PILL_STYLE.delta_font_size),
+                Color32::WHITE,
+            )
+            .size()
+            .x
+        })
     };
-    let circle_w = if delta > 0 { 8.0 } else { 0.0 };
-    icon_w + item_gap + text_w + circle_w + delta_w
+    metric_pill_content_width(icon_w, text_w, delta_text_w, delta > 0, &COMPACT_PILL_STYLE)
 }
 
 /// Reorders the displayed channels to follow the order configured by the user.
@@ -4388,15 +4795,7 @@ fn render_table_header_cell(
 }
 
 pub fn format_compact_metric(val: u64) -> String {
-    if val >= 1_000_000_000 {
-        format!("{:.1}B", val as f64 / 1_000_000_000.0)
-    } else if val >= 1_000_000 {
-        format!("{:.1}M", val as f64 / 1_000_000.0)
-    } else if val >= 10_000 {
-        format!("{:.1}K", val as f64 / 1_000.0)
-    } else {
-        crate::youtube::clean_stat_number(&val.to_string())
-    }
+    crate::youtube::format_compact_count(val)
 }
 
 pub use crate::youtube::CardMetric;
@@ -4407,577 +4806,7 @@ fn render_card_metric_box(
     metric: CardMetric,
     channel: &ChannelData,
 ) -> Option<CardMetric> {
-    let font_id = egui::FontId::proportional(13.0);
-    let item_gap = 5.0_f32;
-    let mut approved = None;
-
-    match metric {
-        CardMetric::Subscribers => {
-            let delta_sub = channel.delta_subscribers();
-            let sub_increased = delta_sub > 0;
-            let sub_changed = delta_sub != 0 || channel.sub_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Subscribers);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(8.0), Color32::from_rgb(16, 44, 28));
-            let stroke_color = if sub_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if sub_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(52, 211, 153)
-            };
-            let stroke_width = if sub_changed { 1.8_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(8.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let sub_num = crate::youtube::clean_stat_number(&channel.subscriber_text);
-            let sub_galley = ui.fonts(|f| {
-                f.layout_no_wrap(sub_num.clone(), font_id, Color32::from_rgb(209, 250, 229))
-            });
-            let icon_w = 14.0_f32;
-
-            let delta_str = crate::youtube::format_compact_delta(delta_sub);
-            let (delta_galley, delta_color) = if !delta_str.is_empty() {
-                let delta_font = egui::FontId::proportional(11.0);
-                let color = if sub_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if sub_increased { 10.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 5.0);
-            let total_w = icon_w + item_gap + sub_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::splat(14.0),
-            );
-            crate::icons::draw_user_icon(ui.painter(), icon_rect, Color32::from_rgb(52, 211, 153));
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - sub_galley.size().y / 2.0,
-                ),
-                sub_galley,
-                Color32::from_rgb(209, 250, 229),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 5.0;
-            if sub_increased {
-                let circle_pos = Pos2::new(cur_x + 3.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 3.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    3.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 10.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let tooltip = if let Some(init) = channel.initial_subscriber_count {
-                if delta_sub != 0 {
-                    format!(
-                        "Subscribers: {} | Since launch: {:+} (initial: {})\nDouble-click to acknowledge changes",
-                        sub_num, delta_sub, init
-                    )
-                } else {
-                    format!("Subscribers: {} (no change since launch)", sub_num)
-                }
-            } else {
-                format!("Subscribers: {}", sub_num)
-            };
-            box_resp.on_hover_text(tooltip);
-        }
-        CardMetric::Views => {
-            let delta_views = channel.delta_views();
-            let views_increased = delta_views > 0;
-            let views_changed = delta_views != 0 || channel.views_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Views);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(8.0), Color32::from_rgb(18, 36, 58));
-            let stroke_color = if views_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if views_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(96, 165, 250)
-            };
-            let stroke_width = if views_changed { 1.8_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(8.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let views_num = crate::youtube::clean_stat_number(&channel.views_text);
-            let views_galley = ui.fonts(|f| {
-                f.layout_no_wrap(views_num.clone(), font_id, Color32::from_rgb(224, 242, 254))
-            });
-            let icon_w = 16.0_f32;
-
-            let delta_views_str = crate::youtube::format_compact_delta(delta_views);
-            let (delta_galley, delta_color) = if !delta_views_str.is_empty() {
-                let delta_font = egui::FontId::proportional(11.0);
-                let color = if views_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_views_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if views_increased { 10.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 5.0);
-            let total_w = icon_w + item_gap + views_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::new(16.0, 12.0),
-            );
-            crate::icons::draw_eye_icon(ui.painter(), icon_rect, Color32::from_rgb(96, 165, 250));
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - views_galley.size().y / 2.0,
-                ),
-                views_galley,
-                Color32::from_rgb(224, 242, 254),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 5.0;
-            if views_increased {
-                let circle_pos = Pos2::new(cur_x + 3.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 3.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    3.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 10.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let tooltip = if let Some(init) = channel.initial_views_count {
-                if delta_views != 0 {
-                    format!(
-                        "Views: {} | Since launch: {:+} (initial: {})\nDouble-click to acknowledge changes",
-                        views_num, delta_views, init
-                    )
-                } else {
-                    format!("Views: {} (no change since launch)", views_num)
-                }
-            } else {
-                format!("Views: {}", views_num)
-            };
-            box_resp.on_hover_text(tooltip);
-        }
-        CardMetric::Videos => {
-            let delta_videos = channel.delta_video_count();
-            let vid_increased = delta_videos > 0;
-            let vid_changed = delta_videos != 0 || channel.video_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Videos);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(8.0), Color32::from_rgb(38, 22, 54));
-            let stroke_color = if vid_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if vid_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(192, 132, 252)
-            };
-            let stroke_width = if vid_changed { 1.8_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(8.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let videos_num = if channel.video_count > 0 {
-                crate::youtube::clean_stat_number(&channel.video_count.to_string())
-            } else if !channel.video_count_text.is_empty() && channel.video_count_text != "-" {
-                crate::youtube::clean_stat_number(&channel.video_count_text)
-            } else {
-                "-".to_string()
-            };
-
-            let vid_galley = ui.fonts(|f| {
-                f.layout_no_wrap(
-                    videos_num.clone(),
-                    font_id,
-                    Color32::from_rgb(243, 232, 255),
-                )
-            });
-            let icon_w = 15.0_f32;
-
-            let delta_videos_str = crate::youtube::format_compact_delta(delta_videos);
-            let (delta_galley, delta_color) = if !delta_videos_str.is_empty() {
-                let delta_font = egui::FontId::proportional(11.0);
-                let color = if vid_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_videos_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if vid_increased { 10.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 5.0);
-            let total_w = icon_w + item_gap + vid_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::new(15.0, 13.0),
-            );
-            crate::icons::draw_video_icon(
-                ui.painter(),
-                icon_rect,
-                Color32::from_rgb(192, 132, 252),
-            );
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - vid_galley.size().y / 2.0,
-                ),
-                vid_galley,
-                Color32::from_rgb(243, 232, 255),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 5.0;
-            if vid_increased {
-                let circle_pos = Pos2::new(cur_x + 3.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 3.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    3.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 10.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let tooltip = if let Some(init) = channel.initial_video_count {
-                if delta_videos != 0 {
-                    format!(
-                        "Videos: {} | Since launch: {:+} (initial: {})\nDouble-click to acknowledge changes",
-                        videos_num, delta_videos, init
-                    )
-                } else {
-                    format!("Videos: {}", videos_num)
-                }
-            } else {
-                format!("Videos: {}", videos_num)
-            };
-            box_resp.on_hover_text(tooltip);
-        }
-        CardMetric::Comments => {
-            let delta_comments = channel.delta_comments();
-            let comm_increased = delta_comments > 0;
-            let comm_changed = delta_comments != 0 || channel.comments_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(8.0), Color32::from_rgb(46, 36, 16));
-            let stroke_color = if comm_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if comm_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(251, 191, 36)
-            };
-            let stroke_width = if comm_changed { 1.8_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(8.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let comments_num = if channel.total_comments > 0 {
-                crate::youtube::clean_stat_number(&channel.total_comments.to_string())
-            } else {
-                "-".to_string()
-            };
-
-            let comm_galley = ui.fonts(|f| {
-                f.layout_no_wrap(
-                    comments_num.clone(),
-                    font_id,
-                    Color32::from_rgb(254, 243, 199),
-                )
-            });
-            let icon_w = 15.0_f32;
-
-            let delta_str = crate::youtube::format_compact_delta(delta_comments);
-            let (delta_galley, delta_color) = if !delta_str.is_empty() {
-                let delta_font = egui::FontId::proportional(11.0);
-                let color = if comm_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if comm_increased { 10.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 5.0);
-            let total_w = icon_w + item_gap + comm_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::new(15.0, 13.0),
-            );
-            crate::icons::draw_comment_icon(
-                ui.painter(),
-                icon_rect,
-                Color32::from_rgb(251, 191, 36),
-            );
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - comm_galley.size().y / 2.0,
-                ),
-                comm_galley,
-                Color32::from_rgb(254, 243, 199),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 5.0;
-            if comm_increased {
-                let circle_pos = Pos2::new(cur_x + 3.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 3.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    3.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 10.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let latest_comm = channel.latest_comment.clone().or_else(|| {
-                channel.channel_id.as_ref().and_then(|cid| {
-                    crate::db::Database::open()
-                        .ok()
-                        .and_then(|db| db.get_channel_latest_comment(cid).ok().flatten())
-                })
-            });
-
-            if box_resp.clicked() {
-                let _ = open::that(channel.comments_inbox_url());
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Comments);
-            }
-
-            show_comments_metric_tooltip(
-                &box_resp,
-                channel,
-                &latest_comm,
-                &comments_num,
-                delta_comments,
-            );
-        }
-        CardMetric::Likes => {
-            let delta_likes = channel.delta_likes();
-            let likes_increased = delta_likes > 0;
-            let likes_changed = delta_likes != 0 || channel.likes_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Likes);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(8.0), Color32::from_rgb(48, 18, 28));
-            let stroke_color = if likes_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if likes_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(251, 113, 133)
-            };
-            let stroke_width = if likes_changed { 1.8_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(8.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let likes_num = if channel.total_likes > 0 {
-                crate::youtube::clean_stat_number(&channel.total_likes.to_string())
-            } else {
-                "-".to_string()
-            };
-
-            let likes_galley = ui.fonts(|f| {
-                f.layout_no_wrap(likes_num.clone(), font_id, Color32::from_rgb(255, 228, 230))
-            });
-            let icon_w = 15.0_f32;
-
-            let delta_str = crate::youtube::format_compact_delta(delta_likes);
-            let (delta_galley, delta_color) = if !delta_str.is_empty() {
-                let delta_font = egui::FontId::proportional(11.0);
-                let color = if likes_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if likes_increased { 10.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 5.0);
-            let total_w = icon_w + item_gap + likes_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::new(15.0, 13.0),
-            );
-            crate::icons::draw_like_icon(ui.painter(), icon_rect, Color32::from_rgb(251, 113, 133));
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - likes_galley.size().y / 2.0,
-                ),
-                likes_galley,
-                Color32::from_rgb(255, 228, 230),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 5.0;
-            if likes_increased {
-                let circle_pos = Pos2::new(cur_x + 3.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 3.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    3.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 10.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let tooltip = if let Some(init) = channel.initial_total_likes {
-                if delta_likes != 0 {
-                    format!(
-                        "Likes: {} | Since launch: {:+} (initial: {})\nDouble-click to acknowledge changes",
-                        likes_num, delta_likes, init
-                    )
-                } else {
-                    format!("Likes: {}", likes_num)
-                }
-            } else {
-                format!("Likes: {}", likes_num)
-            };
-            box_resp.on_hover_text(tooltip);
-        }
-    }
-    approved
+    render_metric_box(ui, box_size, metric, channel, false)
 }
 
 fn render_compact_metric_box(
@@ -4986,573 +4815,263 @@ fn render_compact_metric_box(
     metric: CardMetric,
     channel: &ChannelData,
 ) -> Option<CardMetric> {
-    let font_id = egui::FontId::proportional(11.0);
-    let delta_font = egui::FontId::proportional(9.0);
-    let item_gap = 3.0_f32;
+    render_metric_box(ui, box_size, metric, channel, true)
+}
+
+fn render_metric_box(
+    ui: &mut egui::Ui,
+    box_size: Vec2,
+    metric: CardMetric,
+    channel: &ChannelData,
+    is_compact: bool,
+) -> Option<CardMetric> {
+    let style = if is_compact {
+        &COMPACT_PILL_STYLE
+    } else {
+        &NORMAL_PILL_STYLE
+    };
+    let font_id = egui::FontId::proportional(style.font_size);
+    let delta_font = egui::FontId::proportional(style.delta_font_size);
+
+    let (bg_color, base_stroke, text_color, icon_size, delta, changed, initial, changed_at) =
+        match metric {
+            CardMetric::Subscribers => {
+                let d = channel.delta_subscribers();
+                (
+                    Color32::from_rgb(16, 44, 28),
+                    Color32::from_rgb(52, 211, 153),
+                    Color32::from_rgb(209, 250, 229),
+                    if is_compact {
+                        Vec2::splat(11.0)
+                    } else {
+                        Vec2::splat(14.0)
+                    },
+                    d,
+                    d != 0 || channel.sub_changed,
+                    channel.initial_subscriber_count,
+                    channel.sub_changed_at,
+                )
+            }
+            CardMetric::Views => {
+                let d = channel.delta_views();
+                (
+                    Color32::from_rgb(18, 36, 58),
+                    Color32::from_rgb(96, 165, 250),
+                    Color32::from_rgb(224, 242, 254),
+                    if is_compact {
+                        Vec2::new(12.0, 9.0)
+                    } else {
+                        Vec2::new(16.0, 12.0)
+                    },
+                    d,
+                    d != 0 || channel.views_changed,
+                    channel.initial_views_count,
+                    channel.views_changed_at,
+                )
+            }
+            CardMetric::Videos => {
+                let d = channel.delta_video_count();
+                (
+                    Color32::from_rgb(38, 22, 54),
+                    Color32::from_rgb(192, 132, 252),
+                    Color32::from_rgb(243, 232, 255),
+                    if is_compact {
+                        Vec2::new(11.0, 9.5)
+                    } else {
+                        Vec2::new(15.0, 13.0)
+                    },
+                    d,
+                    d != 0 || channel.video_changed,
+                    channel.initial_video_count,
+                    channel.video_changed_at,
+                )
+            }
+            CardMetric::Comments => {
+                let d = channel.delta_comments();
+                (
+                    Color32::from_rgb(46, 36, 16),
+                    Color32::from_rgb(251, 191, 36),
+                    Color32::from_rgb(254, 243, 199),
+                    if is_compact {
+                        Vec2::new(11.0, 9.5)
+                    } else {
+                        Vec2::new(15.0, 13.0)
+                    },
+                    d,
+                    d != 0 || channel.comments_changed,
+                    channel.initial_total_comments,
+                    channel.comments_changed_at,
+                )
+            }
+            CardMetric::Likes => {
+                let d = channel.delta_likes();
+                (
+                    Color32::from_rgb(48, 18, 28),
+                    Color32::from_rgb(251, 113, 133),
+                    Color32::from_rgb(255, 228, 230),
+                    if is_compact {
+                        Vec2::new(11.0, 9.5)
+                    } else {
+                        Vec2::new(15.0, 13.0)
+                    },
+                    d,
+                    d != 0 || channel.likes_changed,
+                    channel.initial_total_likes,
+                    channel.likes_changed_at,
+                )
+            }
+        };
+
+    let increased = delta > 0;
     let mut approved = None;
 
+    let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
+    if box_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if metric == CardMetric::Comments && box_resp.clicked() {
+        let _ = open::that(channel.comments_inbox_url());
+    }
+    if box_resp.double_clicked() {
+        approved = Some(metric);
+    }
+
+    ui.painter()
+        .rect_filled(box_rect, Rounding::same(style.rounding), bg_color);
+    let stroke_color = if increased {
+        Color32::from_rgb(239, 68, 68)
+    } else if changed {
+        Color32::from_rgb(249, 115, 22)
+    } else {
+        base_stroke
+    };
+    let stroke_width = if changed {
+        style.stroke_changed
+    } else {
+        1.0_f32
+    };
+    ui.painter().rect_stroke(
+        box_rect,
+        Rounding::same(style.rounding),
+        Stroke::new(stroke_width, stroke_color),
+    );
+
+    let display_val = if is_compact {
+        compact_metric_display_value(metric, channel)
+    } else {
+        exact_metric_display_value(metric, channel)
+    };
+    let exact_val = exact_metric_display_value(metric, channel);
+
+    let val_galley = ui.fonts(|f| f.layout_no_wrap(display_val, font_id, text_color));
+    let val_w = val_galley.size().x;
+    let val_h = val_galley.size().y;
+
+    let delta_str = crate::youtube::format_compact_delta(delta);
+    let (delta_galley, delta_color) = if !delta_str.is_empty() {
+        let color = if increased {
+            Color32::from_rgb(252, 165, 165)
+        } else {
+            Color32::from_rgb(253, 186, 116)
+        };
+        (
+            Some(ui.fonts(|f| f.layout_no_wrap(delta_str, delta_font, color))),
+            color,
+        )
+    } else {
+        (None, Color32::TRANSPARENT)
+    };
+    let delta_text_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x);
+
+    let icon_w = icon_size.x;
+    let total_w = metric_pill_content_width(icon_w, val_w, delta_text_w, increased, style);
+    let start_x = (box_rect.center().x - total_w / 2.0).max(box_rect.min.x + style.pad_x);
+
+    let content_painter = ui.painter().with_clip_rect(box_rect.shrink(1.0));
+    let mut cur_x = start_x;
+
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(cur_x + icon_w / 2.0, box_rect.center().y),
+        icon_size,
+    );
     match metric {
         CardMetric::Subscribers => {
-            let delta_sub = channel.delta_subscribers();
-            let sub_increased = delta_sub > 0;
-            let sub_changed = delta_sub != 0 || channel.sub_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Subscribers);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(4.0), Color32::from_rgb(16, 44, 28));
-            let stroke_color = if sub_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if sub_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(52, 211, 153)
-            };
-            let stroke_width = if sub_changed { 1.5_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(4.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let sub_num = crate::youtube::clean_stat_number(&channel.subscriber_text);
-            let sub_galley = ui.fonts(|f| {
-                f.layout_no_wrap(sub_num.clone(), font_id, Color32::from_rgb(209, 250, 229))
-            });
-            let icon_w = 11.0_f32;
-
-            let delta_str = crate::youtube::format_compact_delta(delta_sub);
-            let (delta_galley, delta_color) = if !delta_str.is_empty() {
-                let color = if sub_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if sub_increased { 8.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 3.0);
-            let total_w = icon_w + item_gap + sub_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::splat(11.0),
-            );
-            crate::icons::draw_user_icon(ui.painter(), icon_rect, Color32::from_rgb(52, 211, 153));
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - sub_galley.size().y / 2.0,
-                ),
-                sub_galley,
-                Color32::from_rgb(209, 250, 229),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 3.0;
-            if sub_increased {
-                let circle_pos = Pos2::new(cur_x + 2.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 2.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    2.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 8.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let tooltip = if let Some(init) = channel.initial_subscriber_count {
-                if delta_sub != 0 {
-                    format!(
-                        "Subscribers: {} | Since launch: {:+} (initial: {})\nDouble-click to acknowledge changes",
-                        sub_num, delta_sub, init
-                    )
-                } else {
-                    format!("Subscribers: {} (no change since launch)", sub_num)
-                }
-            } else {
-                format!("Subscribers: {}", sub_num)
-            };
-            box_resp.on_hover_text(tooltip);
+            crate::icons::draw_user_icon(&content_painter, icon_rect, base_stroke);
         }
         CardMetric::Views => {
-            let delta_views = channel.delta_views();
-            let views_increased = delta_views > 0;
-            let views_changed = delta_views != 0 || channel.views_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Views);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(4.0), Color32::from_rgb(18, 36, 58));
-            let stroke_color = if views_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if views_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(96, 165, 250)
-            };
-            let stroke_width = if views_changed { 1.5_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(4.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let views_num = crate::youtube::clean_stat_number(&channel.views_text);
-            let views_galley = ui.fonts(|f| {
-                f.layout_no_wrap(views_num.clone(), font_id, Color32::from_rgb(224, 242, 254))
-            });
-            let icon_w = 12.0_f32;
-
-            let delta_views_str = crate::youtube::format_compact_delta(delta_views);
-            let (delta_galley, delta_color) = if !delta_views_str.is_empty() {
-                let color = if views_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_views_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if views_increased { 8.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 3.0);
-            let total_w = icon_w + item_gap + views_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::new(12.0, 9.0),
-            );
-            crate::icons::draw_eye_icon(ui.painter(), icon_rect, Color32::from_rgb(96, 165, 250));
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - views_galley.size().y / 2.0,
-                ),
-                views_galley,
-                Color32::from_rgb(224, 242, 254),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 3.0;
-            if views_increased {
-                let circle_pos = Pos2::new(cur_x + 2.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 2.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    2.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 8.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let tooltip = if let Some(init) = channel.initial_views_count {
-                if delta_views != 0 {
-                    format!(
-                        "Views: {} | Since launch: {:+} (initial: {})\nDouble-click to acknowledge changes",
-                        views_num, delta_views, init
-                    )
-                } else {
-                    format!("Views: {} (no change since launch)", views_num)
-                }
-            } else {
-                format!("Views: {}", views_num)
-            };
-            box_resp.on_hover_text(tooltip);
+            crate::icons::draw_eye_icon(&content_painter, icon_rect, base_stroke);
         }
         CardMetric::Videos => {
-            let delta_videos = channel.delta_video_count();
-            let vid_increased = delta_videos > 0;
-            let vid_changed = delta_videos != 0 || channel.video_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Videos);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(4.0), Color32::from_rgb(38, 22, 54));
-            let stroke_color = if vid_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if vid_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(192, 132, 252)
-            };
-            let stroke_width = if vid_changed { 1.5_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(4.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let videos_num = if channel.video_count > 0 {
-                crate::youtube::clean_stat_number(&channel.video_count.to_string())
-            } else if !channel.video_count_text.is_empty() && channel.video_count_text != "-" {
-                crate::youtube::clean_stat_number(&channel.video_count_text)
-            } else {
-                "-".to_string()
-            };
-
-            let vid_galley = ui.fonts(|f| {
-                f.layout_no_wrap(
-                    videos_num.clone(),
-                    font_id,
-                    Color32::from_rgb(243, 232, 255),
-                )
-            });
-            let icon_w = 11.0_f32;
-
-            let delta_videos_str = crate::youtube::format_compact_delta(delta_videos);
-            let (delta_galley, delta_color) = if !delta_videos_str.is_empty() {
-                let delta_font = egui::FontId::proportional(11.0);
-                let color = if vid_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_videos_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if vid_increased { 8.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 3.0);
-            let total_w = icon_w + item_gap + vid_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::new(11.0, 9.5),
-            );
-            crate::icons::draw_video_icon(
-                ui.painter(),
-                icon_rect,
-                Color32::from_rgb(192, 132, 252),
-            );
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - vid_galley.size().y / 2.0,
-                ),
-                vid_galley,
-                Color32::from_rgb(243, 232, 255),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 3.0;
-            if vid_increased {
-                let circle_pos = Pos2::new(cur_x + 2.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 2.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    2.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 8.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let tooltip = if let Some(init) = channel.initial_video_count {
-                if delta_videos != 0 {
-                    format!(
-                        "Videos: {} | Since launch: {:+} (initial: {})\nDouble-click to acknowledge changes",
-                        videos_num, delta_videos, init
-                    )
-                } else {
-                    format!("Videos: {}", videos_num)
-                }
-            } else {
-                format!("Videos: {}", videos_num)
-            };
-            box_resp.on_hover_text(tooltip);
+            crate::icons::draw_video_icon(&content_painter, icon_rect, base_stroke);
         }
         CardMetric::Comments => {
-            let delta_comments = channel.delta_comments();
-            let comm_increased = delta_comments > 0;
-            let comm_changed = delta_comments != 0 || channel.comments_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(4.0), Color32::from_rgb(46, 36, 16));
-            let stroke_color = if comm_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if comm_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(251, 191, 36)
-            };
-            let stroke_width = if comm_changed { 1.5_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(4.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let comments_num = if channel.total_comments > 0 {
-                crate::youtube::clean_stat_number(&channel.total_comments.to_string())
-            } else {
-                "-".to_string()
-            };
-
-            let comm_galley = ui.fonts(|f| {
-                f.layout_no_wrap(
-                    comments_num.clone(),
-                    font_id,
-                    Color32::from_rgb(254, 243, 199),
-                )
-            });
-            let icon_w = 11.0_f32;
-
-            let delta_str = crate::youtube::format_compact_delta(delta_comments);
-            let (delta_galley, delta_color) = if !delta_str.is_empty() {
-                let color = if comm_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if comm_increased { 8.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 3.0);
-            let total_w = icon_w + item_gap + comm_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::new(11.0, 9.5),
-            );
-            crate::icons::draw_comment_icon(
-                ui.painter(),
-                icon_rect,
-                Color32::from_rgb(251, 191, 36),
-            );
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - comm_galley.size().y / 2.0,
-                ),
-                comm_galley,
-                Color32::from_rgb(254, 243, 199),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 3.0;
-            if comm_increased {
-                let circle_pos = Pos2::new(cur_x + 2.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 2.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    2.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 8.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let latest_comm = channel.latest_comment.clone().or_else(|| {
-                channel.channel_id.as_ref().and_then(|cid| {
-                    crate::db::Database::open()
-                        .ok()
-                        .and_then(|db| db.get_channel_latest_comment(cid).ok().flatten())
-                })
-            });
-
-            if box_resp.clicked() {
-                let _ = open::that(channel.comments_inbox_url());
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Comments);
-            }
-
-            show_comments_metric_tooltip(
-                &box_resp,
-                channel,
-                &latest_comm,
-                &comments_num,
-                delta_comments,
-            );
+            crate::icons::draw_comment_icon(&content_painter, icon_rect, base_stroke);
         }
         CardMetric::Likes => {
-            let delta_likes = channel.delta_likes();
-            let likes_increased = delta_likes > 0;
-            let likes_changed = delta_likes != 0 || channel.likes_changed;
-
-            let (box_rect, box_resp) = ui.allocate_exact_size(box_size, egui::Sense::click());
-            if box_resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if box_resp.double_clicked() {
-                approved = Some(CardMetric::Likes);
-            }
-            ui.painter()
-                .rect_filled(box_rect, Rounding::same(4.0), Color32::from_rgb(48, 18, 28));
-            let stroke_color = if likes_increased {
-                Color32::from_rgb(239, 68, 68)
-            } else if likes_changed {
-                Color32::from_rgb(249, 115, 22)
-            } else {
-                Color32::from_rgb(251, 113, 133)
-            };
-            let stroke_width = if likes_changed { 1.5_f32 } else { 1.0_f32 };
-            ui.painter().rect_stroke(
-                box_rect,
-                Rounding::same(4.0),
-                Stroke::new(stroke_width, stroke_color),
-            );
-
-            let likes_num = if channel.total_likes > 0 {
-                crate::youtube::clean_stat_number(&channel.total_likes.to_string())
-            } else {
-                "-".to_string()
-            };
-
-            let likes_galley = ui.fonts(|f| {
-                f.layout_no_wrap(likes_num.clone(), font_id, Color32::from_rgb(255, 228, 230))
-            });
-            let icon_w = 11.0_f32;
-
-            let delta_str = crate::youtube::format_compact_delta(delta_likes);
-            let (delta_galley, delta_color) = if !delta_str.is_empty() {
-                let color = if likes_increased {
-                    Color32::from_rgb(252, 165, 165)
-                } else {
-                    Color32::from_rgb(253, 186, 116)
-                };
-                (
-                    Some(ui.fonts(|f| f.layout_no_wrap(delta_str, delta_font, color))),
-                    color,
-                )
-            } else {
-                (None, Color32::TRANSPARENT)
-            };
-
-            let circle_w = if likes_increased { 8.0_f32 } else { 0.0_f32 };
-            let delta_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x + 3.0);
-            let total_w = icon_w + item_gap + likes_galley.size().x + circle_w + delta_w;
-            let start_x = box_rect.center().x - total_w / 2.0;
-
-            let icon_rect = Rect::from_center_size(
-                Pos2::new(start_x + icon_w / 2.0, box_rect.center().y),
-                Vec2::new(11.0, 9.5),
-            );
-            crate::icons::draw_like_icon(ui.painter(), icon_rect, Color32::from_rgb(251, 113, 133));
-
-            ui.painter().galley(
-                Pos2::new(
-                    start_x + icon_w + item_gap,
-                    box_rect.center().y - likes_galley.size().y / 2.0,
-                ),
-                likes_galley,
-                Color32::from_rgb(255, 228, 230),
-            );
-
-            let mut cur_x = start_x + icon_w + item_gap + total_w - circle_w - delta_w + 3.0;
-            if likes_increased {
-                let circle_pos = Pos2::new(cur_x + 2.5, box_rect.center().y);
-                ui.painter()
-                    .circle_filled(circle_pos, 2.5, Color32::from_rgb(239, 68, 68));
-                ui.painter().circle_stroke(
-                    circle_pos,
-                    2.5,
-                    Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
-                );
-                cur_x += 8.0;
-            }
-
-            if let Some(galley) = delta_galley {
-                ui.painter().galley(
-                    Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
-                    galley,
-                    delta_color,
-                );
-            }
-
-            let tooltip = if let Some(init) = channel.initial_total_likes {
-                if delta_likes != 0 {
-                    format!(
-                        "Likes: {} | Since launch: {:+} (initial: {})\nDouble-click to acknowledge changes",
-                        likes_num, delta_likes, init
-                    )
-                } else {
-                    format!("Likes: {}", likes_num)
-                }
-            } else {
-                format!("Likes: {}", likes_num)
-            };
-            box_resp.on_hover_text(tooltip);
+            crate::icons::draw_like_icon(&content_painter, icon_rect, base_stroke);
         }
     }
+    cur_x += icon_w + style.icon_gap;
+
+    content_painter.galley(
+        Pos2::new(cur_x, box_rect.center().y - val_h / 2.0),
+        val_galley,
+        text_color,
+    );
+    cur_x += val_w;
+
+    if increased || delta_galley.is_some() {
+        cur_x += style.delta_gap;
+        if increased {
+            let circle_pos = Pos2::new(cur_x + style.dot_radius, box_rect.center().y);
+            content_painter.circle_filled(
+                circle_pos,
+                style.dot_radius,
+                Color32::from_rgb(239, 68, 68),
+            );
+            content_painter.circle_stroke(
+                circle_pos,
+                style.dot_radius,
+                Stroke::new(0.5_f32, Color32::from_rgb(254, 202, 202)),
+            );
+            cur_x += style.dot_radius * 2.0;
+            if delta_galley.is_some() {
+                cur_x += style.dot_gap;
+            }
+        }
+        if let Some(galley) = delta_galley {
+            content_painter.galley(
+                Pos2::new(cur_x, box_rect.center().y - galley.size().y / 2.0),
+                galley,
+                delta_color,
+            );
+        }
+    }
+
+    if metric == CardMetric::Comments {
+        let latest_comm = channel.latest_comment.clone().or_else(|| {
+            channel.channel_id.as_ref().and_then(|cid| {
+                crate::db::Database::open()
+                    .ok()
+                    .and_then(|db| db.get_channel_latest_comment(cid).ok().flatten())
+            })
+        });
+        show_comments_metric_tooltip(&box_resp, channel, &latest_comm, &exact_val, delta);
+    } else {
+        show_metric_tooltip(
+            &box_resp,
+            &MetricTooltipData {
+                metric,
+                channel,
+                exact_val: &exact_val,
+                initial,
+                delta,
+                changed,
+                changed_at,
+            },
+        );
+    }
+
     approved
 }
 
@@ -5690,11 +5209,96 @@ mod tests {
         assert_eq!(format_compact_metric(0), "0");
         assert_eq!(format_compact_metric(54), "54");
         assert_eq!(format_compact_metric(999), "999");
-        assert_eq!(format_compact_metric(1500), "1.500");
+        assert_eq!(format_compact_metric(1000), "1K");
+        assert_eq!(format_compact_metric(1500), "1.5K");
         assert_eq!(format_compact_metric(10500), "10.5K");
-        assert_eq!(format_compact_metric(150000), "150.0K");
+        assert_eq!(format_compact_metric(150000), "150K");
+        assert_eq!(format_compact_metric(999950), "1M");
         assert_eq!(format_compact_metric(1200000), "1.2M");
         assert_eq!(format_compact_metric(2500000000), "2.5B");
+    }
+
+    #[test]
+    fn test_format_delta_percent() {
+        assert_eq!(format_delta_percent(0, 1000), None);
+        assert_eq!(format_delta_percent(10, 0), None);
+        assert_eq!(format_delta_percent(1, 20_000), None);
+        assert_eq!(format_delta_percent(50, 1000), Some("(+5.00%)".to_string()));
+        assert_eq!(
+            format_delta_percent(-25, 1000),
+            Some("(-2.50%)".to_string())
+        );
+        assert_eq!(
+            format_delta_percent(250, 1000),
+            Some("(+25.0%)".to_string())
+        );
+    }
+
+    #[test]
+    fn test_format_elapsed_secs() {
+        assert_eq!(format_elapsed_secs(0), "just now");
+        assert_eq!(format_elapsed_secs(59), "just now");
+        assert_eq!(format_elapsed_secs(60), "1m ago");
+        assert_eq!(format_elapsed_secs(3599), "59m ago");
+        assert_eq!(format_elapsed_secs(3600), "1h ago");
+        assert_eq!(format_elapsed_secs(86_400), "1d ago");
+    }
+
+    #[test]
+    fn test_metric_pill_content_width() {
+        // No delta: icon_w + icon_gap + val_w
+        let w_none = metric_pill_content_width(12.0, 30.0, 0.0, false, &COMPACT_PILL_STYLE);
+        assert!((w_none - (12.0 + 3.0 + 30.0)).abs() < 0.001);
+
+        // Positive delta: adds delta_gap + 2*dot_radius + dot_gap + delta_text_w
+        let w_pos = metric_pill_content_width(12.0, 30.0, 18.0, true, &COMPACT_PILL_STYLE);
+        let expected_pos = 12.0 + 3.0 + 30.0 + 4.0 + (2.5 * 2.0 + 2.5) + 18.0;
+        assert!((w_pos - expected_pos).abs() < 0.001);
+
+        // Negative delta: adds delta_gap + delta_text_w (no dot)
+        let w_neg = metric_pill_content_width(12.0, 30.0, 18.0, false, &COMPACT_PILL_STYLE);
+        let expected_neg = 12.0 + 3.0 + 30.0 + 4.0 + 18.0;
+        assert!((w_neg - expected_neg).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_compact_and_exact_metric_display_values() {
+        let mut ch = ChannelData::new_loading("@test");
+        ch.subscriber_count = 1_500;
+        ch.subscriber_text = "1500 subscribers".to_string();
+        ch.views_count = 152_430;
+        ch.views_text = "152430 views".to_string();
+        ch.video_count = 42;
+        ch.total_comments = 1_240;
+        ch.total_likes = 3_400;
+
+        assert_eq!(
+            compact_metric_display_value(CardMetric::Subscribers, &ch),
+            "1.5K"
+        );
+        assert_eq!(
+            exact_metric_display_value(CardMetric::Subscribers, &ch),
+            "1.500"
+        );
+        assert_eq!(
+            compact_metric_display_value(CardMetric::Views, &ch),
+            "152.4K"
+        );
+        assert_eq!(
+            exact_metric_display_value(CardMetric::Views, &ch),
+            "152.430"
+        );
+        assert_eq!(compact_metric_display_value(CardMetric::Videos, &ch), "42");
+        assert_eq!(
+            compact_metric_display_value(CardMetric::Comments, &ch),
+            "1.2K"
+        );
+        assert_eq!(
+            exact_metric_display_value(CardMetric::Comments, &ch),
+            "1.240"
+        );
+        assert_eq!(compact_metric_display_value(CardMetric::Likes, &ch), "3.4K");
+        assert_eq!(exact_metric_display_value(CardMetric::Likes, &ch), "3.400");
     }
 
     #[test]

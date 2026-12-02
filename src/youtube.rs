@@ -1040,21 +1040,48 @@ pub fn parse_subscriber_count(text: &str) -> u64 {
     }
 }
 
+fn format_scaled_unit(val: u64, unit_divisor: u64, suffix: &str) -> String {
+    let step = unit_divisor / 10;
+    let tenths = val.saturating_add(step / 2) / step;
+    let whole = tenths / 10;
+    let frac = tenths % 10;
+    if frac == 0 {
+        format!("{}{}", whole, suffix)
+    } else {
+        format!("{}.{}{}", whole, frac, suffix)
+    }
+}
+
+pub fn format_compact_count(val: u64) -> String {
+    if val >= 999_950_000 {
+        format_scaled_unit(val, 1_000_000_000, "B")
+    } else if val >= 999_950 {
+        format_scaled_unit(val, 1_000_000, "M")
+    } else if val >= 1_000 {
+        format_scaled_unit(val, 1_000, "K")
+    } else {
+        val.to_string()
+    }
+}
+
+pub fn format_signed_exact_delta(delta: i64) -> String {
+    if delta == 0 {
+        return "0".to_string();
+    }
+    let sign = if delta > 0 { "+" } else { "-" };
+    format!(
+        "{}{}",
+        sign,
+        clean_stat_number(&delta.unsigned_abs().to_string())
+    )
+}
+
 pub fn format_compact_delta(delta: i64) -> String {
     if delta == 0 {
         return String::new();
     }
-    let abs_val = delta.unsigned_abs();
     let sign = if delta > 0 { "+" } else { "-" };
-    if abs_val >= 1_000_000_000 {
-        format!("{}{:.1}B", sign, abs_val as f64 / 1_000_000_000.0)
-    } else if abs_val >= 1_000_000 {
-        format!("{}{:.1}M", sign, abs_val as f64 / 1_000_000.0)
-    } else if abs_val >= 10_000 {
-        format!("{}{:.1}K", sign, abs_val as f64 / 1_000.0)
-    } else {
-        format!("{}{}", sign, abs_val)
-    }
+    format!("{}{}", sign, format_compact_count(delta.unsigned_abs()))
 }
 
 #[cfg(test)]
@@ -1123,7 +1150,34 @@ mod tests {
         assert_eq!(format_compact_delta(ch.delta_likes()), "+25");
 
         assert_eq!(format_compact_delta(0), "");
-        assert_eq!(format_compact_delta(15000), "+15.0K");
+        assert_eq!(format_compact_delta(15000), "+15K");
+    }
+
+    #[test]
+    fn test_format_compact_count() {
+        assert_eq!(format_compact_count(0), "0");
+        assert_eq!(format_compact_count(54), "54");
+        assert_eq!(format_compact_count(999), "999");
+        assert_eq!(format_compact_count(1_000), "1K");
+        assert_eq!(format_compact_count(1_049), "1K");
+        assert_eq!(format_compact_count(1_050), "1.1K");
+        assert_eq!(format_compact_count(1_500), "1.5K");
+        assert_eq!(format_compact_count(10_500), "10.5K");
+        assert_eq!(format_compact_count(150_000), "150K");
+        assert_eq!(format_compact_count(999_949), "999.9K");
+        assert_eq!(format_compact_count(999_950), "1M");
+        assert_eq!(format_compact_count(1_200_000), "1.2M");
+        assert_eq!(format_compact_count(999_950_000), "1B");
+        assert_eq!(format_compact_count(2_500_000_000), "2.5B");
+    }
+
+    #[test]
+    fn test_format_signed_exact_delta() {
+        assert_eq!(format_signed_exact_delta(0), "0");
+        assert_eq!(format_signed_exact_delta(50), "+50");
+        assert_eq!(format_signed_exact_delta(-20), "-20");
+        assert_eq!(format_signed_exact_delta(1_240), "+1.240");
+        assert_eq!(format_signed_exact_delta(-12_500), "-12.500");
     }
 
     #[test]
