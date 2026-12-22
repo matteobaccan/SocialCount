@@ -4579,6 +4579,7 @@ struct MetricPillStyle {
     delta_gap: f32,
     dot_radius: f32,
     dot_gap: f32,
+    show_dot: bool,
     stroke_changed: f32,
     pad_x: f32,
 }
@@ -4588,9 +4589,10 @@ const COMPACT_PILL_STYLE: MetricPillStyle = MetricPillStyle {
     font_size: 11.0,
     delta_font_size: 9.0,
     icon_gap: 3.0,
-    delta_gap: 4.0,
-    dot_radius: 2.5,
-    dot_gap: 2.5,
+    delta_gap: 1.0,
+    dot_radius: 0.0,
+    dot_gap: 0.0,
+    show_dot: false,
     stroke_changed: 1.5,
     pad_x: 4.0,
 };
@@ -4603,9 +4605,20 @@ const NORMAL_PILL_STYLE: MetricPillStyle = MetricPillStyle {
     delta_gap: 5.0,
     dot_radius: 3.5,
     dot_gap: 3.0,
+    show_dot: true,
     stroke_changed: 1.8,
     pad_x: 6.0,
 };
+
+/// Formats the compact pill delta suffix appended right after the main value (e.g. "/+15", "/-2")
+fn format_compact_pill_delta(delta: i64) -> String {
+    let delta_str = crate::youtube::format_compact_delta(delta);
+    if delta_str.is_empty() {
+        String::new()
+    } else {
+        format!("/{}", delta_str)
+    }
+}
 
 fn metric_pill_content_width(
     icon_w: f32,
@@ -4614,8 +4627,9 @@ fn metric_pill_content_width(
     increased: bool,
     style: &MetricPillStyle,
 ) -> f32 {
-    let has_indicator = increased || delta_text_w > 0.0;
-    let dot_w = if increased {
+    let show_dot = style.show_dot && increased;
+    let has_indicator = show_dot || delta_text_w > 0.0;
+    let dot_w = if show_dot {
         style.dot_radius * 2.0
             + if delta_text_w > 0.0 {
                 style.dot_gap
@@ -4749,7 +4763,7 @@ fn compact_metric_content_width(
         .size()
         .x
     });
-    let delta_str = crate::youtube::format_compact_delta(delta);
+    let delta_str = format_compact_pill_delta(delta);
     let delta_text_w = if delta_str.is_empty() {
         0.0
     } else {
@@ -5080,7 +5094,11 @@ fn render_metric_box(
     let val_w = val_galley.size().x;
     let val_h = val_galley.size().y;
 
-    let delta_str = crate::youtube::format_compact_delta(delta);
+    let delta_str = if is_compact {
+        format_compact_pill_delta(delta)
+    } else {
+        crate::youtube::format_compact_delta(delta)
+    };
     let (delta_galley, delta_color) = if !delta_str.is_empty() {
         let color = if increased {
             Color32::from_rgb(252, 165, 165)
@@ -5097,6 +5115,7 @@ fn render_metric_box(
     let delta_text_w = delta_galley.as_ref().map_or(0.0, |g| g.size().x);
 
     let icon_w = icon_size.x;
+    let show_dot = style.show_dot && increased;
     let total_w = metric_pill_content_width(icon_w, val_w, delta_text_w, increased, style);
     let start_x = (box_rect.center().x - total_w / 2.0).max(box_rect.min.x + style.pad_x);
 
@@ -5133,9 +5152,9 @@ fn render_metric_box(
     );
     cur_x += val_w;
 
-    if increased || delta_galley.is_some() {
+    if show_dot || delta_galley.is_some() {
         cur_x += style.delta_gap;
-        if increased {
+        if show_dot {
             let circle_pos = Pos2::new(cur_x + style.dot_radius, box_rect.center().y);
             content_painter.circle_filled(
                 circle_pos,
@@ -5358,20 +5377,35 @@ mod tests {
     }
 
     #[test]
+    fn test_format_compact_pill_delta() {
+        assert_eq!(format_compact_pill_delta(0), "");
+        assert_eq!(format_compact_pill_delta(1), "/+1");
+        assert_eq!(format_compact_pill_delta(15), "/+15");
+        assert_eq!(format_compact_pill_delta(-2), "/-2");
+        assert_eq!(format_compact_pill_delta(1500), "/+1.5K");
+    }
+
+    #[test]
     fn test_metric_pill_content_width() {
-        // No delta: icon_w + icon_gap + val_w
+        // Compact pill: no dot, tight delta_gap with slash-prefixed delta
         let w_none = metric_pill_content_width(12.0, 30.0, 0.0, false, &COMPACT_PILL_STYLE);
         assert!((w_none - (12.0 + 3.0 + 30.0)).abs() < 0.001);
 
-        // Positive delta: adds delta_gap + 2*dot_radius + dot_gap + delta_text_w
-        let w_pos = metric_pill_content_width(12.0, 30.0, 18.0, true, &COMPACT_PILL_STYLE);
-        let expected_pos = 12.0 + 3.0 + 30.0 + 4.0 + (2.5 * 2.0 + 2.5) + 18.0;
-        assert!((w_pos - expected_pos).abs() < 0.001);
+        let w_compact_pos = metric_pill_content_width(12.0, 30.0, 18.0, true, &COMPACT_PILL_STYLE);
+        let expected_compact = 12.0 + 3.0 + 30.0 + 1.0 + 18.0;
+        assert!((w_compact_pos - expected_compact).abs() < 0.001);
 
-        // Negative delta: adds delta_gap + delta_text_w (no dot)
-        let w_neg = metric_pill_content_width(12.0, 30.0, 18.0, false, &COMPACT_PILL_STYLE);
-        let expected_neg = 12.0 + 3.0 + 30.0 + 4.0 + 18.0;
-        assert!((w_neg - expected_neg).abs() < 0.001);
+        let w_compact_neg = metric_pill_content_width(12.0, 30.0, 18.0, false, &COMPACT_PILL_STYLE);
+        assert!((w_compact_neg - expected_compact).abs() < 0.001);
+
+        // Normal pill: includes red dot + dot_gap for positive delta, no dot for negative delta
+        let w_normal_pos = metric_pill_content_width(16.0, 40.0, 20.0, true, &NORMAL_PILL_STYLE);
+        let expected_normal_pos = 16.0 + 5.0 + 40.0 + 5.0 + (3.5 * 2.0 + 3.0) + 20.0;
+        assert!((w_normal_pos - expected_normal_pos).abs() < 0.001);
+
+        let w_normal_neg = metric_pill_content_width(16.0, 40.0, 20.0, false, &NORMAL_PILL_STYLE);
+        let expected_normal_neg = 16.0 + 5.0 + 40.0 + 5.0 + 20.0;
+        assert!((w_normal_neg - expected_normal_neg).abs() < 0.001);
     }
 
     #[test]
